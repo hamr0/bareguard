@@ -28,7 +28,7 @@ function domainOf(p, i, wildcard) {
  * longest (most specific) suffix wins. `matchAny` is unchanged.
  * @param {string[]} patterns exact hosts and `*.domain` wildcards; only `a-z 0-9 - _ .` (lowercase, not folded); `[]` matches nothing; copied at construct
  * @returns {{ match: (host: string) => (string | null) }} frozen matcher; `match(host)` returns the matching pattern exactly as given, or `null`
- * @when You need an allow/deny test of a request host against a list of hosts with a wildcard-subdomain form, outside the gate (a harness proxy or a preview of a config). Pass `new URL(u).hostname` (already lowercase). Cost: compile is linear in the patterns; each `match` is linear in the host length, one Set lookup per label, no regex.
+ * @when You need an allow/deny test of a request host against a list of hosts with a wildcard-subdomain form, outside the gate (a harness proxy or a preview of a config). Pass `new URL(u).hostname` (already lowercase). Cost: compile is linear in the patterns; each `match` is linear in the host length (one scan of the host, then one lookup per label within the longest wildcard domain), no regex.
  * @category matching
  * @fails Throws `TypeError` at construct (message names the pattern index) for a non-array, a non-string element, an empty or malformed pattern, any `*` other than a leading `*.` (`api*.com`, `*stripe.com`, `a.*.com`, `*`, `*.`, `**.a.com`), uppercase, or a character outside `a-z 0-9 - _ .` (ports, `/`, spaces, `:`, IPv6); a hostile array (throwing getter, revoked Proxy) is a `TypeError` too. `match(host)` throws `TypeError` only on input that could be another spelling of a host: a non-string, an empty string, any `A-Z`, whitespace or control characters, a leading or trailing `.`, `..`, or `:` `/` `[` `]` (except a bracketed IPv6 literal such as `[::1]`, which returns `null` because no pattern can express it). Any other character just walks normally (`x*.stripe.com` is a subdomain of `stripe.com`).
  * @example
@@ -41,6 +41,7 @@ function domainOf(p, i, wildcard) {
 export function hostMatcher(patterns) {
   const exact = new Set();
   const wild = new Map(); // domain -> pattern as given
+  let maxWild = 0; // length of the longest wildcard domain
   let list;
   try {
     if (!Array.isArray(patterns)) throw new TypeError("not an array");
@@ -56,6 +57,7 @@ export function hostMatcher(patterns) {
     if (p.startsWith("*.")) {
       const d = domainOf(p, i, true);
       if (!wild.has(d)) wild.set(d, p);
+      if (d.length > maxWild) maxWild = d.length;
     } else {
       domainOf(p, i, false);
       exact.add(p);
@@ -84,7 +86,8 @@ export function hostMatcher(patterns) {
       throw new TypeError("hostMatcher.match: host holds one of : / [ ]");
     }
     if (exact.has(host)) return host;
-    let i = host.indexOf(".");
+    // A suffix after a dot at index i has length L-i-1; longer than maxWild can never hit.
+    let i = maxWild === 0 ? -1 : host.indexOf(".", Math.max(0, host.length - maxWild - 1));
     while (i !== -1) {
       const suffix = host.slice(i + 1);
       const hit = wild.get(suffix);

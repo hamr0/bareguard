@@ -120,6 +120,40 @@ test("other characters walk normally", () => {
   assert.equal(m.match("é.stripe.com"), "*.stripe.com");
 });
 
+test("suffix window boundary (distinct inputs)", () => {
+  const d = "stripe.com"; // M = 10
+  const m = hostMatcher(["*." + d]);
+  // dot exactly at index L-M-1: suffix is exactly d
+  assert.equal(m.match("x." + d), "*." + d);
+  assert.equal(m.match("longer-label." + d), "*." + d);
+  assert.equal(m.match("a.b.c.d.e." + d), "*." + d);
+  // dot at L-M-2: suffix is "<one char>" + d, so not d, and nothing else matches
+  assert.equal(m.match("x.ystripe.com"), null);
+  assert.equal(m.match("q.zstripe.com"), null);
+  // the dot just inside the window (suffix one char shorter than d) must not match
+  assert.equal(m.match("xstripe.com"), null);
+  assert.equal(m.match("a.tripe.com"), null);
+  // many dots before the window
+  assert.equal(m.match("a.".repeat(50) + "evil.com"), null);
+  assert.equal(m.match("a.".repeat(51) + "b." + d), "*." + d);
+  assert.equal(m.match("b.".repeat(7) + "evilstripe.com"), null);
+});
+
+test("longest-first order holds inside the window", () => {
+  const m = hostMatcher(["*.c.com", "*.b.c.com"]);
+  assert.equal(m.match("z.y.x.b.c.com"), "*.b.c.com");
+  assert.equal(m.match("z.y.x.w.c.com"), "*.c.com");
+  assert.equal(m.match("z.y.x.w.d.com"), null);
+});
+
+test("no wildcards: many-dot host gives the exact hit or null", () => {
+  const m = hostMatcher(["a.b.com", "x.com"]);
+  assert.equal(m.match("q.".repeat(200) + "x.com"), null);
+  assert.equal(m.match("a.b.com"), "a.b.com");
+  assert.equal(m.match("x.com"), "x.com");
+  assert.equal(m.match("w.x.com"), null);
+});
+
 test("differential against a naive reference", () => {
   const alpha = ["a", "b", "c"];
   let seed = 12345;
@@ -145,7 +179,7 @@ test("differential against a naive reference", () => {
     for (let k = 0; k < np; k++) pats.push(rnd(2) ? dom(3) : "*." + dom(3));
     const m = hostMatcher(pats);
     for (let q = 0; q < 5; q++) {
-      const h = dom(5);
+      const h = rnd(3) === 0 ? dom(5) : dom(5) + "." + dom(12);
       const want = ref(pats, h);
       if (want !== null) hits++;
       assert.equal(m.match(h), want, JSON.stringify({ pats, h }));
