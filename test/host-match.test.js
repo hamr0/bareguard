@@ -187,3 +187,18 @@ test("differential against a naive reference", () => {
   }
   assert.ok(hits > 1000);
 });
+
+test("first non-string is refused at once; the first failure in index order wins", () => {
+  // sparse hole reads as undefined
+  throwsAt(["a.com", , "b.com"], 1); // eslint-disable-line no-sparse-arrays
+  // non-string BEFORE an unreadable element: the index message, not "readable"
+  const early = ["a.com", 5, "b.com"];
+  Object.defineProperty(early, 2, { get() { throw new Error("boom"); } });
+  throwsAt(early, 1);
+  // unreadable element BEFORE a non-string: the readable-array message
+  const late = ["a.com", "b.com", 5];
+  Object.defineProperty(late, 1, { get() { throw new Error("boom"); } });
+  assert.throws(() => hostMatcher(late), /patterns must be a readable array of strings/);
+  // a huge sparse array fails at index 0 without copying the rest
+  throwsAt(new Array(2 ** 27), 0);
+});

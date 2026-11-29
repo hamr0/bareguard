@@ -43,17 +43,22 @@ export function hostMatcher(patterns) {
   const wild = new Map(); // domain -> pattern as given
   let maxWild = 0; // length of the longest wildcard domain
   let list;
+  let bad = -1; // first non-string index: refused at once, not after reading the rest
   try {
     if (!Array.isArray(patterns)) throw new TypeError("not an array");
     const n = patterns.length;
     list = new Array(n);
-    for (let i = 0; i < n; i++) list[i] = patterns[i];
+    for (let i = 0; i < n; i++) {
+      const p = patterns[i];
+      if (typeof p !== "string") { bad = i; break; }
+      list[i] = p;
+    }
   } catch (e) {
     throw new TypeError("hostMatcher: patterns must be a readable array of strings");
   }
+  if (bad >= 0) throw refuse(bad, "is not a string");
   for (let i = 0; i < list.length; i++) {
     const p = list[i];
-    if (typeof p !== "string") throw refuse(i, "is not a string");
     if (p.startsWith("*.")) {
       const d = domainOf(p, i, true);
       if (!wild.has(d)) wild.set(d, p);
