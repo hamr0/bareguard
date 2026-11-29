@@ -3,6 +3,12 @@
 All notable changes to bareguard are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
 
+## [Unreleased]
+
+### Added
+
+- **`hostMatcher(patterns)`, an exact-host / `*.domain` matcher (ruling #84; asked by barebox).** Returns a frozen `{ match(host) }`; `match` returns the matching pattern as given, or `null`. A pattern is an exact host or `*.` + domain over `a-z 0-9 - _ .` (uppercase refused, not folded); any other `*`, ports, paths, spaces and IPv6 are refused at construct with a `TypeError` naming the pattern index. `*.stripe.com` matches `api.stripe.com` and `a.b.stripe.com` but not `stripe.com`; an exact `stripe.com` does not match `api.stripe.com` (unlike `net.allowDomains`, where `stripe.com` means the bare domain plus subdomains). Exact beats wildcard; the longest `*.` suffix wins. `match` throws `TypeError` only on input that could be another spelling of a pattern host (non-string, empty, uppercase, whitespace or control characters, leading/trailing/double dot, `:` `/` `[` `]`); a bracketed IPv6 literal returns `null`; any other character walks normally. Linear in the host length, no regex. `matchAny` is unchanged. `primitives.json` gains one entry.
+
 ## [0.37.0] - 2026-11-18
 
 ### Added

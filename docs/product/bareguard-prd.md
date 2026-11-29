@@ -411,6 +411,7 @@ import {
   SAFE_DEFAULT_DENY_PATTERNS,      // exposed in case you want to extend
   SAFE_DEFAULT_ASK_PATTERNS,       // exposed in case you want to extend
   globToRegex, matchAny,           // glob helpers (v0.1: `*` only)
+  hostMatcher,                     // exact-host / `*.domain` matcher (ruling #84, unreleased)
 } from "bareguard";
 
 const gate = new Gate({
