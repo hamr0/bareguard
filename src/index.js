@@ -50,6 +50,7 @@ export {
 export { BudgetUnavailableError } from "./primitives/budget.js";
 export { defaultAuditPath } from "./primitives/audit.js";
 export { globToRegex, matchAny } from "./glob.js";
+export { hostMatcher } from "./host-match.js";
 export {
   createRubric,
   rubricSha,

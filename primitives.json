@@ -173,6 +173,15 @@
       "example": "import { groundedValues } from \"bareguard\";\ngroundedValues([{ kind: \"number\", value: 150 }, { kind: \"number\", value: 15 }], \"budget $150 by 2026-11-18\");\n// { ok: false, missing: [{ index: 1, kind: \"number\", value: 15 }] }"
     },
     {
+      "name": "hostMatcher",
+      "category": "matching",
+      "when": "You need an allow/deny test of a request host against a list of hosts with a wildcard-subdomain form, outside the gate (a harness proxy or a preview of a config). Pass `new URL(u).hostname` (already lowercase). Cost: compile is linear in the patterns; each `match` is linear in the host length (one scan of the host, then one lookup per label within the longest wildcard domain), no regex.",
+      "import": "import { hostMatcher } from 'bareguard'",
+      "signature": "hostMatcher(patterns: string[]) => { match: (host: string) => (string | null) }",
+      "fails": "Throws `TypeError` at construct (message names the pattern index) for a non-array, a non-string element, an empty or malformed pattern, any `*` other than a leading `*.` (`api*.com`, `*stripe.com`, `a.*.com`, `*`, `*.`, `**.a.com`), uppercase, or a character outside `a-z 0-9 - _ .` (ports, `/`, spaces, `:`, IPv6); a hostile array (throwing getter, revoked Proxy) is a `TypeError` too. `match(host)` throws `TypeError` only on input that could be another spelling of a host: a non-string, an empty string, any `A-Z`, whitespace or control characters, a leading or trailing `.`, `..`, or `:` `/` `[` `]` (except a bracketed IPv6 literal such as `[::1]`, which returns `null` because no pattern can express it). Any other character just walks normally (`x*.stripe.com` is a subdomain of `stripe.com`).",
+      "example": "import { hostMatcher } from \"bareguard\";\nconst m = hostMatcher([\"api.stripe.com\", \"*.paypal.com\"]);\nm.match(\"api.stripe.com\"); // \"api.stripe.com\"\nm.match(\"a.b.paypal.com\"); // \"*.paypal.com\"\nm.match(\"paypal.com\"); // null"
+    },
+    {
       "name": "INTERPRETER_PATTERNS",
       "category": "classify",
       "when": "Opt in to a coarse speed-bump on inline interpreter code (`python3 -c`, `node -e`, `php -r`) by passing it as `extraDestructive`. Deliberately in NO default set: the same action via `python3 script.py` stays `safe`, so a default escalation would be a false-positive flip for every consumer without closing the hole.",
