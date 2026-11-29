@@ -903,7 +903,7 @@ import {
   createRubric, rubricSha, checkStep, renderGaps, quoteIn, numbersInQuote, rubricVocabulary, // rubric (see the Rubric section)
   runTableChecks, checkTables, checkSchema, claimSchema, groundedValues, groundedLiterals, // table helpers (cells section)
   globToRegex, matchAny,          // glob helpers (v0.1: `*` only)
-  hostMatcher,                    // host matcher: exact host or `*.domain` (unreleased; not net.allowDomains semantics)
+  hostMatcher,                    // host matcher: exact host or `*.domain` (shipped in 0.38.0; not net.allowDomains semantics)
 } from "bareguard";
 
 // Ships TypeScript types (generated from JSDoc; v0.5). Config + decision/event

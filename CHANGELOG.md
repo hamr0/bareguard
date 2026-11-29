@@ -3,11 +3,15 @@
 All notable changes to bareguard are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
 
-## [Unreleased]
+## [0.38.0] - 2026-11-29
 
 ### Added
 
-- **`hostMatcher(patterns)`, an exact-host / `*.domain` matcher (ruling #84; asked by barebox).** Returns a frozen `{ match(host) }`; `match` returns the matching pattern as given, or `null`. A pattern is an exact host or `*.` + domain over `a-z 0-9 - _ .` (uppercase refused, not folded); any other `*`, ports, paths, spaces and IPv6 are refused at construct with a `TypeError` naming the pattern index. `*.stripe.com` matches `api.stripe.com` and `a.b.stripe.com` but not `stripe.com`; an exact `stripe.com` does not match `api.stripe.com` (unlike `net.allowDomains`, where `stripe.com` means the bare domain plus subdomains). Exact beats wildcard; the longest `*.` suffix wins. `match` throws `TypeError` only on input that could be another spelling of a pattern host (non-string, empty, uppercase, whitespace or control characters, leading/trailing/double dot, `:` `/` `[` `]`); a bracketed IPv6 literal returns `null`; any other character walks normally. Linear in the host length (the suffix lookups are bounded by the longest wildcard domain), no regex. `matchAny` is unchanged. `primitives.json` gains one entry.
+- **`hostMatcher(patterns)`, an exact-host / `*.domain` matcher (ruling #84; asked by barebox).** Returns a frozen `{ match(host) }`; `match` returns the matching pattern as given, or `null`. A pattern is an exact host or `*.` + domain over `a-z 0-9 - _ .` (uppercase refused, not folded); any other `*`, ports, paths, spaces and IPv6 are refused at construct with a `TypeError` naming the pattern index. `*.stripe.com` matches `api.stripe.com` and `a.b.stripe.com` but not `stripe.com`; an exact `stripe.com` does not match `api.stripe.com` (unlike `net.allowDomains`, where `stripe.com` means the bare domain plus subdomains). Exact beats wildcard; the longest `*.` suffix wins. `match` throws `TypeError` only on input that could be another spelling of a pattern host (non-string, empty, uppercase, whitespace or control characters, leading/trailing/double dot, `:` `/` `[` `]`); a bracketed IPv6 literal returns `null`; any other character walks normally. Linear in the host length (the suffix lookups are bounded by the longest wildcard domain), no regex. `matchAny` is unchanged. At construct, the first non-string element is refused as soon as it is found (`patterns[i] is not a string`), without copying the rest of a long or sparse array; an array whose read throws before it (throwing getter, revoked Proxy) gives the "readable array of strings" `TypeError`. `primitives.json` gains one entry.
+
+### Docs
+
+- The ruling #82 SemVer row in `docs/product/rubric-prd.md` now reads shipped (0.36.0); the #84 ruling and its row, `bareguard.context.md` and `docs/product/bareguard-prd.md` now say `hostMatcher` ships in 0.38.0.
 
 ## [0.37.1] - 2026-11-23
 
