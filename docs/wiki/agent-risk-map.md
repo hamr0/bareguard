@@ -73,7 +73,7 @@ Structured calls with a tool name and arguments. bareguard sees the whole call b
 | Raw TCP/UDP from inside a command | ❌ never sees it | - | ✅ reported: tests "has no route out", "raw TCP out fails too", proxy env unset fails fast. git/pip/npm covered as processes, no own test | - |
 | Cloud metadata, loopback, private IPs | 🟡 `net.denyPrivateIps` matches the literal host only; NO DNS resolution, so a hostname resolving to a private IP is not caught; defense in depth, not an SSRF boundary | - | ✅ reported: denied after resolution in every IPv6 spelling; host loopback unreachable (own netns); Docker socket not bound | Hostname to private IP: none when run inside barebox; bareguard alone does not resolve DNS. A unix socket under `$HOME` or the project is still connectable (reported gap) |
 | DNS rebinding | ❌ no resolution (see above) | - | ✅ reported: wall check after DNS over ALL answers, dial pinned to the checked IPs | - |
-| DNS, ICMP, NTP leaks | ❌ | - | 🟡 reported: none from inside, BUT for HTTP the proxy resolves the name BEFORE the gate decides, so `secret.evil.com` reaches the attacker's nameserver even when denied (their PRD section 10; planned M14). No ping/NTP test | DNS exfiltration through the proxy: OPEN today |
+| DNS, ICMP, NTP leaks | ❌ | - | 🟡 reported: none from inside, BUT for HTTP the proxy resolves the name BEFORE the gate decides, so `secret.evil.com` reaches the attacker's nameserver even when denied (their PRD section 10). Planned, unreleased M14: a host deny list checked before DNS in every mode, plus a first-contact ask for a host on neither list in ask/auto modes (trust skips the ask); would close this for unknown hosts there. No ping/NTP test | DNS exfiltration through the proxy: OPEN today |
 | WebSockets, CONNECT, non-HTTP | ❌ never sees it | - | ✅ reported: denied by default (403 upgrade/connect in every mode); on branch `m12`, unreleased | - |
 | Data in a URL query | 🟡 a `content` pattern may see the URL as part of the serialized action; no rule is aimed at it (unverified beyond that) | - | ❌ reported: a GET with data goes out free in every mode (URL data check dropped) | OPEN |
 
@@ -84,7 +84,7 @@ Out of barebox v1 scope; browser traffic takes the generic proxy path only.
 | Risk / malicious activity | bareguard | rwxmap | barebox | Left open |
 |---|---|---|---|---|
 | Click that buys or sends | 🟡 only if the harness labels that click as an action with a tool name: an rwx row (`x`) or a `flags` field makes it ask or deny | - | - | Harness labels which click is "buy/send"; unlabelled clicks are OPEN |
-| Navigating to an unlisted site | ✅ `net.allowDomains` on any action with `url` | - | 🟡 reported: the proxy never follows redirects and each hop is re-gated, but there is no host allowlist yet (M14); in auto/trust modes any public GET is free | - |
+| Navigating to an unlisted site | ✅ `net.allowDomains` on any action with `url` | - | 🟡 reported: the proxy never follows redirects and each hop is re-gated, but no host list exists yet; in auto/trust modes any public GET is free. Planned, unreleased M14: host deny list before DNS plus a first-contact ask (ask/auto; trust skips it; no allow-always) | - |
 | Card number or payment details leaving | ❌ | - | 🟡 reported: a Luhn card number in bodies up to 64 KB, payment paths and floor pay/send domains ask in every mode; bodies over 64 KB and br/zstd are not scanned | Large or compressed bodies: OPEN |
 | Typing a password into a wrong site | ❌ | - | ❌ reported: not detected | Harness credential-entry allowlists; otherwise OPEN |
 | Downloads | ❌ | - | ❌ reported: not handled; files land only on the overlay or fail on read-only home | OPEN |
@@ -165,7 +165,7 @@ Goal: a closed list of command starts, run inside barebox.
 ```js
 bash: { allow: ["git status", "ls", "cat"] }
 ```
-Matching is on a word boundary; any command with a shell metacharacter (`; | & $ < >` and similar) is denied. rwx `bash` rows (`{"git status": "r"}`) are the alternative, not combinable with `bash.allow`.
+The command is read from `cmd` (or `args.cmd` / `args.command`; `src/primitives/bash.js`); a command in any other field is not checked by `bash.allow`. Matching is on a word boundary; any command with a shell metacharacter (`; | & $ < >` and similar) is denied. rwx `bash` rows (`{"git status": "r"}`) are the alternative, not combinable with `bash.allow`.
 Covers: only listed commands start. Does not cover: what a listed command does inside (barebox).
 
 **4. Data leaving via URLs.**
@@ -199,7 +199,7 @@ Not offered on purpose: key-shape deny lists, network-word bash patterns, per-fi
 - Prompt injection detection (the floor only limits the damage).
 - Wrong-but-well-formed answers and anything outside the signed rubric spec.
 - Actions a harness never labels (a browser click that buys or sends, a URL in a non-`url` field).
-- DNS exfiltration through the barebox proxy, and data in a URL query (barebox, as reported).
+- DNS exfiltration through the barebox proxy, and data in a URL query (barebox, as reported). Planned M14 covers unknown hosts in ask/auto only; data in a URL to an already-allowed host stays open.
 - CPU, memory and fork-bomb limits (neither tool).
 - Install-script payloads, downloads, passwords typed into a wrong site, large or compressed bodies.
 - Secret files not on barebox's mask list, `~/.claude` credentials, reachable unix sockets, MCP servers running outside the sandbox.
