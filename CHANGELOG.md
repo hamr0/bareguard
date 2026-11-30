@@ -3,7 +3,7 @@
 All notable changes to bareguard are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
 
-## [Unreleased]
+## [0.39.0] - 2026-11-30
 
 ### Added
 
@@ -12,6 +12,11 @@ All notable changes to bareguard are documented here. Format: [Keep a Changelog]
 ### Changed
 
 - **Four new reserved field names.** A signed `itemShape` field named `compare-failed`, `compare-unlike`, `missing-when` or `duplicate-of` is now refused at `createRubric` (at every nesting level), like the existing reason words. No saved signed spec at fwdloop or bareloop uses one.
+
+### Docs
+
+- README, `bareguard.context.md` and `docs/product/rubric-rules.md` now name the well-known equivalents: `itemShape` is like a Pydantic model or Zod strict object (JSON Schema `properties` / `required` / `additionalProperties: false`) applied to each item of a list; `compare` is like a Pydantic `model_validator`, `requiredWhen` like JSON Schema `dependentRequired`, `uniqueBy` like `uniqueItems` but on chosen fields; `jsonValid` is like `JSON.parse`. `checkSchema` and `claimSchema` are documented as emitting a JSON Schema (for a structured-output provider); they validate nothing against one.
+- `docs/product/rubric-prd.md` and `cells-prd.md`: ruling #85 recorded as built, #83's deferred `requiredWhen` marked built as #85.
 
 ## [0.38.0] - 2026-11-29
 
