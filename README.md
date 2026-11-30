@@ -130,7 +130,7 @@ Three roles:
 |---|---|---|
 | Always on | `happened` | The output exists: non-empty text, or an object with a key. |
 | Size | `nonEmpty`, `maxWords`/`minWords`, `maxLines`, `maxParagraphs`, `maxLineWords`, `listItems`, `maxListItems`/`minListItems` | Field has content; word, line, paragraph or words-per-line count within a bound; exactly N, at most N or at least N outer list items. |
-| Shape | `sections`, `sectionOrder`, `sectionWords`, `allowedKeys`, `itemShape` | Headings present and in order; words per section; no unlisted object keys; every item of a list has the signed fields, kinds and bounds (like a Pydantic model or Zod strict object per item). |
+| Shape | `sections`, `sectionOrder`, `sectionWords`, `allowedKeys`, `itemShape` | Headings present and in order; words per section; no unlisted object keys; every item of a list has the signed fields, kinds and bounds (like a Pydantic model or Zod strict object per item); can also compare two fields of one item (like a Pydantic `model_validator`), require a field only when another has a value (like JSON Schema `dependentRequired`), and refuse repeated items by key (like `uniqueItems`, but on chosen fields). |
 | Words | `mustCarry`, `carriesAny`, `carriesNone`, `blockLines`, `in`/`notIn`, `atMost` | All phrases carried; at least one phrase on word edges; none on word edges; per-block phrases; value in or out of a list (exact; opt-in `ignoreCase`); rank cap. |
 | Format | `jsonValid` | The field parses as JSON (like `JSON.parse`). |
 | Numbers | `max`/`min` | A number field is at most, or at least, a bound. |

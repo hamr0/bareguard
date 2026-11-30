@@ -291,7 +291,7 @@ function checkObject(rec, sub, obj, i, path, depth, cx) {
     const key = checkValue(rec, `#${i}:${dotted}`, p, v, i, dotted, depth, cx);
     if (want && key !== undefined) cx.vals.set(dotted, { key, v: cx.read?.v, forms: cx.read?.forms }); // only a value the field's own reader READ is captured
   }
-  if (absent !== null) {
+  if (absent !== null && trig !== null) {
     // after every field of this object is read, so a trigger that sorts after its dependent is known; a trigger that is absent, null, not a string or unreadable does not match
     for (const p of sub.deps) {
       if (!absent.has(p.name)) continue;
