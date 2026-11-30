@@ -3,6 +3,21 @@
 All notable changes to bareguard are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
 
+## [0.39.0] - 2026-11-30
+
+### Added
+
+- **`itemShape` gains `compare`, `requiredWhen` and `uniqueBy` (ruling #85; asked by fwdloop and bareloop).** All three are deny-only, deterministic, linear, add reds to the same `item-shape` gap, and carry no worker value. `compare: [{ field, op, to }]` (1 to 20 entries) compares two number / money / date / time fields of one item by parsed value; red `#<i>:<field>:compare-failed:<op>:<to>`, or `compare-unlike` for money read as two different currency symbols or units; a side that did not parse is skipped, a side red only on a bound is still compared. `requiredWhen: { field, in, ignoreCase? }` on a field makes it required only when a sibling text / oneOf field holds a signed value; red `#<i>:<path>:missing-when:<trigger>`. `uniqueBy: [{ fields, ignoreCase? }]` (1 to 20 entries, 1 to 5 paths) refuses two items with the same key; red `#<j>:duplicate-of:<i>:<k>` names the first holder. `rubricVocabulary` documents each with a worked example. A spec signing none of the three keeps its `rubricSha`. `primitives.json` is unchanged. Docs: `docs/product/rubric-rules.md`.
+
+### Changed
+
+- **Four new reserved field names.** A signed `itemShape` field named `compare-failed`, `compare-unlike`, `missing-when` or `duplicate-of` is now refused at `createRubric` (at every nesting level), like the existing reason words. No saved signed spec at fwdloop or bareloop uses one.
+
+### Docs
+
+- README, `bareguard.context.md` and `docs/product/rubric-rules.md` now name the well-known equivalents: `itemShape` is like a Pydantic model or Zod strict object (JSON Schema `properties` / `required` / `additionalProperties: false`) applied to each item of a list; `compare` is like a Pydantic `model_validator`, `requiredWhen` like JSON Schema `dependentRequired`, `uniqueBy` like `uniqueItems` but on chosen fields; `jsonValid` is like `JSON.parse`. `checkSchema` and `claimSchema` are documented as emitting a JSON Schema (for a structured-output provider); they validate nothing against one.
+- `docs/product/rubric-prd.md`: ruling #85 recorded as built, #83's deferred `requiredWhen` marked built as #85.
+
 ## [0.38.0] - 2026-11-29
 
 ### Added

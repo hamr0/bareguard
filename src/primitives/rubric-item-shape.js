@@ -2,6 +2,10 @@
 // It never judges wording or truth (that stays with `cited`); it says whether every item has the signed fields, of the signed kinds,
 // inside the signed bounds. Pass/fail only. A red names fields and counts, NEVER the worker's values or text.
 //
+// `compare`, `requiredWhen` and `uniqueBy` (RULED #85) add reds to the same gap: a field read against another field of the same item,
+// a field required only when a sibling has a signed value, and keys no two items may share. Each field is read ONCE; the values a
+// compare or key needs are captured as the item is walked, so no getter is read twice.
+//
 // Cost shape: linear in the output (every item, key, string and nested object is read a constant number of times); no regex is built
 // from input and there is no work cap beyond `MAX_LIST` items (and `MAX_LIST_ENTRIES` entries per `list`). Never throws on hostile output: a throwing getter or a revoked Proxy
 // is a red `unreadable` item, a lying `length` is bounded by `MAX_LIST`.
@@ -79,13 +83,40 @@ function urlOk(raw) {
   }
 }
 
+/** The compared kinds, and the kinds a `uniqueBy` key may hold (RULED #85). */
+export const COMPARE_KINDS = Object.freeze(["number", "money", "date", "time"]);
+export const UNIQUE_KINDS = Object.freeze(["text", "oneOf", "number", "money", "date", "time", "url", "boolean"]);
+
+/**
+ * Resolve a `compare` / `uniqueBy` path against signed `fields`: names joined by "." into `object` fields (a name holds no "."). Returns
+ * `{ spec }` (the last segment's field spec) or `{ why }`: `unknown` (a segment is not a signed name at its level), `not-object` (a segment
+ * before the last is not an object), `through-list`.
+ */
+export function resolveItemPath(fields, path) {
+  let cur = fields;
+  const segs = path.split(".");
+  for (let n = 0; n < segs.length; n++) {
+    if (!Object.hasOwn(cur, segs[n])) return { why: "unknown" };
+    const spec = cur[segs[n]];
+    if (n === segs.length - 1) return { spec };
+    if (spec.kind === "list") return { why: "through-list" };
+    if (spec.kind !== "object") return { why: "not-object" };
+    cur = spec.fields;
+  }
+  return { why: "unknown" };
+}
+
 // ---- the plan: the signed fields, sorted once, with bounds parsed once --------------------------------------------------------------
 
 const plans = new WeakMap(); // a check (frozen) -> its plan
 
 function planSpec(name, s) {
   const p = { name, required: s.required === true, kind: s.kind, spec: s };
-  if (s.kind === "object") p.sub = { fields: s.fields, list: planFields(s.fields) };
+  if (s.requiredWhen !== undefined) {
+    const w = s.requiredWhen;
+    p.when = { trigger: w.field, fold: w.ignoreCase === true, set: new Set(w.ignoreCase === true ? w.in.map((v) => v.toLowerCase()) : w.in) };
+  }
+  if (s.kind === "object") p.sub = { fields: s.fields, ...planFields(s.fields) };
   else if (s.kind === "list") p.elem = planSpec("", s.of);
   else if (s.kind === "oneOf") {
     p.fold = s.ignoreCase === true;
@@ -97,15 +128,30 @@ function planSpec(name, s) {
   return p;
 }
 
+/** The sorted field plans of one `fields` object, the names some sibling's `requiredWhen` reads, and the plans that carry a `requiredWhen`. */
 function planFields(fields) {
-  return Object.keys(fields)
+  const list = Object.keys(fields)
     .sort()
     .map((name) => planSpec(name, fields[name]));
+  const deps = list.filter((p) => p.when !== undefined);
+  return { list, deps, triggers: new Set(deps.map((p) => p.when.trigger)) };
 }
 
 function planOf(c) {
   let p = plans.get(c);
-  if (p === undefined) plans.set(c, (p = { fields: c.fields, list: planFields(c.fields) }));
+  if (p === undefined) {
+    p = { fields: c.fields, ...planFields(c.fields), compare: [], unique: [], want: new Set() };
+    for (const e of c.compare ?? []) {
+      p.compare.push({ field: e.field, op: e.op, to: e.to, kind: resolveItemPath(c.fields, e.field).spec.kind });
+      p.want.add(e.field).add(e.to);
+    }
+    for (const e of c.uniqueBy ?? []) {
+      const ignoreCase = e.ignoreCase === true;
+      p.unique.push({ fields: e.fields, parts: e.fields.map((f) => ignoreCase && ["text", "oneOf"].includes(resolveItemPath(c.fields, f).spec.kind)) });
+      for (const f of e.fields) p.want.add(f);
+    }
+    plans.set(c, p);
+  }
   return p;
 }
 
@@ -146,7 +192,7 @@ function checkList(rec, at, p, v, i, depth) {
       add(rec, `${at}[${j}]:unreadable`); // a throwing index getter or a revoked Proxy element
       continue;
     }
-    const key = checkValue(rec, `${at}[${j}]`, p.elem, e, i, "", depth);
+    const key = checkValue(rec, `${at}[${j}]`, p.elem, e, i, "", depth, null); // a list entry is never a compare or key side
     if (seen !== null && key !== undefined) {
       if (seen.has(key)) add(rec, `${at}[${j}]:duplicate`);
       else seen.add(key);
@@ -158,12 +204,12 @@ function checkList(rec, at, p, v, i, depth) {
  * One present value against its field spec. `at` = `#<i>:<dotted path>`. Returns, for a scalar kind whose value was READ, a canonical
  * string key of that value (what `unique` compares); undefined when the value could not be read.
  */
-function checkValue(rec, at, p, v, i, path, depth) {
+function checkValue(rec, at, p, v, i, path, depth, cx) {
   const s = p.spec;
   if (p.kind === "list") return checkList(rec, at, p, v, i, depth);
   if (p.kind === "object") {
     if (v === null || typeof v !== "object" || isArr(v)) return add(rec, `${at}:wrong-type`);
-    return checkObject(rec, p.sub, v, i, path, depth + 1);
+    return checkObject(rec, p.sub, v, i, path, depth + 1, cx);
   }
   if (p.kind === "number") {
     let n;
@@ -174,6 +220,7 @@ function checkValue(rec, at, p, v, i, path, depth) {
     } else return add(rec, `${at}:wrong-type`);
     if (!Number.isFinite(n)) return add(rec, `${at}:bad-number`);
     boundsOf(rec, at, n, s, (a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    if (cx !== null) cx.read = { v: n, forms: "" };
     return String(n === 0 ? 0 : n); // -0 and 0 are one value
   }
   if (p.kind === "boolean") {
@@ -207,19 +254,22 @@ function checkValue(rec, at, p, v, i, path, depth) {
       const r = readWhole(p.decide, v);
       if (r === null) return add(rec, `${at}:bad-${p.kind}`);
       boundsOf(rec, at, r.value, p, (a, b) => compareBounds(p.kind, a, b));
+      if (cx !== null) cx.read = { v: r.value, forms: r.forms };
       // money is one value by currency (or unit) AND amount: "$5" and "€5" differ, "$5" and "$ 5" do not; the unit text is exact case, as cited matches it
       return p.kind === "money" ? `${r.forms}\u0000${r.canon}` : String(r.canon);
     }
   }
 }
 
-function checkObject(rec, sub, obj, i, path, depth) {
+function checkObject(rec, sub, obj, i, path, depth, cx) {
   let keys;
   try {
     keys = Object.keys(obj);
   } catch {
     return add(rec, `#${i}:${path === "" ? "" : `${path}:`}unreadable`);
   }
+  const trig = sub.triggers.size > 0 ? new Map() : null; // trigger name -> the worker's own value, read once with its field
+  const absent = sub.deps.length > 0 ? new Set() : null; // dependents (a `requiredWhen`) whose property is absent
   for (const p of sub.list) {
     const name = p.name;
     const dotted = path === "" ? name : `${path}.${name}`;
@@ -230,15 +280,53 @@ function checkObject(rec, sub, obj, i, path, depth) {
       add(rec, `#${i}:${dotted}:unreadable`); // a throwing getter
       continue;
     }
+    if (trig !== null && sub.triggers.has(name)) trig.set(name, v);
     if (v === undefined) {
       if (p.required) add(rec, `#${i}:${dotted}:missing`);
+      else if (absent !== null && p.when !== undefined) absent.add(name);
       continue;
     }
-    checkValue(rec, `#${i}:${dotted}`, p, v, i, dotted, depth);
+    const want = cx !== null && cx.want.has(dotted);
+    if (want) cx.read = null;
+    const key = checkValue(rec, `#${i}:${dotted}`, p, v, i, dotted, depth, cx);
+    if (want && key !== undefined) cx.vals.set(dotted, { key, v: cx.read?.v, forms: cx.read?.forms }); // only a value the field's own reader READ is captured
+  }
+  if (absent !== null && trig !== null) {
+    // after every field of this object is read, so a trigger that sorts after its dependent is known; a trigger that is absent, null, not a string or unreadable does not match
+    for (const p of sub.deps) {
+      if (!absent.has(p.name)) continue;
+      const tv = trig.get(p.when.trigger);
+      if (typeof tv === "string" && p.when.set.has(p.when.fold ? tv.toLowerCase() : tv)) add(rec, `#${i}:${path === "" ? "" : `${path}.`}${p.name}:missing-when:${p.when.trigger}`);
+    }
   }
   for (const k of keys) {
     if (!Object.hasOwn(sub.fields, k)) add(rec, `#${i}:${path === "" ? "" : `${path}:`}unknown-field:${clip(k)}`);
   }
+}
+
+/** One `compare` entry on one item: both sides must have PARSED (be captured); a side red only on a bound is still compared. */
+function compareRed(rec, i, e, vals) {
+  const a = vals.get(e.field);
+  const b = vals.get(e.to);
+  if (a === undefined || b === undefined) return;
+  if (a.forms !== b.forms) return add(rec, `#${i}:${e.field}:compare-unlike:${e.op}:${e.to}`); // money read as two currency symbols / unit texts
+  const c = e.kind === "number" ? (a.v < b.v ? -1 : a.v > b.v ? 1 : 0) : compareBounds(e.kind, a.v, b.v);
+  const ok = e.op === "=" ? c === 0 : e.op === "!=" ? c !== 0 : e.op === "<" ? c < 0 : e.op === "<=" ? c <= 0 : e.op === ">" ? c > 0 : c >= 0;
+  if (!ok) add(rec, `#${i}:${e.field}:compare-failed:${e.op}:${e.to}`);
+}
+
+/** One `uniqueBy` entry on one item: the item is left out when any key part did not parse; a later holder of a key is red and names the first. */
+function uniqueRed(rec, i, k, e, first, vals) {
+  const parts = [];
+  for (let n = 0; n < e.fields.length; n++) {
+    const x = vals.get(e.fields[n]);
+    if (x === undefined) return;
+    parts.push(e.parts[n] ? x.key.toLowerCase() : x.key);
+  }
+  const key = JSON.stringify(parts); // a tuple: a part boundary can never be confused
+  const at = first.get(key);
+  if (at === undefined) first.set(key, i);
+  else add(rec, `#${i}:duplicate-of:${at}:${k}`);
 }
 
 /**
@@ -260,6 +348,8 @@ export function evalItemShape(c, value) {
   if (c.maxItems !== undefined && len > c.maxItems) return { gap: { kind: "count-over", measured: len, limit: c.maxItems, direction: "at-most" } };
   const plan = planOf(c);
   const rec = { items: [], total: 0 };
+  const cx = plan.want.size > 0 ? { want: plan.want, vals: new Map(), read: null } : null; // per item: the values a compare or key reads
+  const firsts = plan.unique.map(() => new Map()); // per uniqueBy entry: key -> the index of the FIRST item that held it
   for (let i = 0; i < len; i++) {
     try {
       const item = value[i];
@@ -267,7 +357,12 @@ export function evalItemShape(c, value) {
         add(rec, `#${i}:item-not-object`);
         continue;
       }
-      checkObject(rec, plan, item, i, "", 0);
+      if (cx !== null) cx.vals.clear();
+      checkObject(rec, plan, item, i, "", 0, cx);
+      if (cx !== null) {
+        for (const e of plan.compare) compareRed(rec, i, e, cx.vals);
+        for (let k = 0; k < plan.unique.length; k++) uniqueRed(rec, i, k, plan.unique[k], firsts[k], cx.vals);
+      }
     } catch {
       add(rec, `#${i}:unreadable`); // reading the item itself threw (a revoked Proxy element, a throwing index getter); nothing was added for it yet
     }

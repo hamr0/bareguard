@@ -19,7 +19,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { resolveWithSymlinks, findSymlinkComponent, within, norm } from "./fs.js";
 import { evaluate, makeEnv, tableShaOf, signedProblem, ruleFieldNames, CELLS_RULES, CELLS_GAP_KINDS, FIELD_DOCS, VOCAB_OPS, EXAMPLE_TABLES, DATE_FORMATS, TABLE_MAX_CELLS, TABLE_MAX_CHARS, CLAIM_MAX } from "./rubric-cells.js";
-import { evalItemShape } from "./rubric-item-shape.js";
+import { evalItemShape, resolveItemPath, COMPARE_KINDS, UNIQUE_KINDS } from "./rubric-item-shape.js";
 import { MONTH_LANGS, MONTH_NAME_MAX } from "./rubric-months.js";
 import { parseBound, compareBounds, decideQuote, parseClaimValue, displayCanon, parseClaimText, textPresent, textAfter, textSpanPresent, textSpanAfter } from "./rubric-locate.js";
 
@@ -336,6 +336,7 @@ const DECIDES = {
 const RESERVED_REASON_WORDS = Object.freeze([
   "missing", "unknown-field", "wrong-type", "too-short", "too-long", "under", "over", "not-one-of", "bad-number", "bad-money", "bad-date",
   "bad-time", "bad-url", "item-not-object", "unreadable", "not-a-list", "count-under", "count-over", "too-many", "duplicate", "wrong-value",
+  "compare-failed", "compare-unlike", "missing-when", "duplicate-of", // RULED #85
 ]);
 const NAME_FORBIDDEN_CHARS = Object.freeze([".", ":", "[", "]"]); // a signed field name holds none of these (they separate the path in a red item)
 const MAX_ITEM_FIELDS = 50; // field names in ONE `fields` object
@@ -358,13 +359,28 @@ const ITEM_KIND_FIELDS = {
   list: { of: { type: "item-of", required: true }, minEntries: { type: "integer", required: false, min: 0, max: MAX_LIST_ENTRIES }, maxEntries: { type: "integer", required: false, min: 1, max: MAX_LIST_ENTRIES }, unique: { type: "boolean", required: false, default: false } },
 };
 const ITEM_OF_KINDS = ["text", "number", "oneOf", "money", "date", "time", "url", "boolean"]; // the kinds a list's `of` may take (never object or list)
+const MAX_ITEM_COMPARES = 20; // `compare` entries in one itemShape check (RULED #85)
+const MAX_ITEM_UNIQUE = 20; // `uniqueBy` entries
+const MAX_UNIQUE_FIELDS = 5; // paths in one `uniqueBy` key
+const COMPARE_OPS = Object.freeze(["=", "!=", "<", "<=", ">", ">="]);
+// `requiredWhen` (RULED #85): a field is required only when a sibling text / oneOf field holds one of the signed values. Validated against its siblings in checkItemFields.
+const ITEM_WHEN = {
+  type: "item-when",
+  required: false,
+  keys: { field: { type: "name", required: true }, in: { type: "string-list", required: true, minItems: 1, maxItems: 50, itemType: "string", nonBlank: true, itemMaxLength: MAX_SIGNED_LEN, unique: true }, ignoreCase: IGNORE_CASE },
+  triggerKinds: ["text", "oneOf"],
+  example: {
+    check: { id: "refund-approver", rule: "itemShape", field: "items", fields: { status: { kind: "oneOf", required: true, values: ["approved", "refund", "rejected"] }, approver: { kind: "text", requiredWhen: { field: "status", in: ["refund"] }, minChars: 1 } } },
+    output: { items: [{ status: "approved" }, { status: "refund", approver: "Dana" }] },
+  },
+};
 const ITEM_FIELDS = {
   type: "item-fields",
   required: true,
   maxFields: MAX_ITEM_FIELDS,
   maxTotalFields: MAX_ITEM_FIELDS_TOTAL,
   maxObjectDepth: MAX_ITEM_OBJECT_DEPTH,
-  common: { kind: { type: "enum", required: true, enum: Object.keys(ITEM_KIND_FIELDS) }, required: { type: "boolean", required: false, default: false } },
+  common: { kind: { type: "enum", required: true, enum: Object.keys(ITEM_KIND_FIELDS) }, required: { type: "boolean", required: false, default: false }, requiredWhen: ITEM_WHEN },
   kinds: ITEM_KIND_FIELDS,
   reservedNames: RESERVED_REASON_WORDS,
   nameForbiddenChars: NAME_FORBIDDEN_CHARS,
@@ -385,7 +401,46 @@ const ITEM_FIELDS = {
     "number, money, date and time may sign bounds: min and max are INCLUSIVE, gt (strictly greater) and lt (strictly less) are exclusive; the red is under or over for either; min with gt, or max with lt, is refused, and so is an empty range (a lower bound at or above the upper one when either is exclusive, above it when both are inclusive)",
     "an absent field (or one whose value is undefined) is missing when required and fine when optional; null is wrong-type, never absent; required means present only: a required or optional text field accepts \"\" and whitespace-only unless minChars is signed (sign required: true with minChars: 1 for a non-empty title)",
     "for money, date and time the WHOLE trimmed string must be exactly one value: surrounding words, a second value or a string over 200 characters is red",
+    'requiredWhen: { field, in: [...], ignoreCase? } on a field (never together with required: true, never on the of of a list): the field is required only when the SIBLING field named field (same fields object, a text or oneOf kind, not the field itself) holds a value equal to one of in (1 to 50 distinct non-blank strings; whole-value and case-sensitive unless ignoreCase: true, which folds both sides with toLowerCase and refuses values equal after folding; against a oneOf trigger every in value must be one of its values); a trigger that is absent, null, the wrong type or unreadable does not match; a matching trigger with the field absent is #<i>:<field>:missing-when:<trigger> (the trigger NAME, never a value); a present field is checked as ever',
   ],
+};
+const ITEM_COMPARE = {
+  type: "item-compare",
+  required: false,
+  maxEntries: MAX_ITEM_COMPARES,
+  ops: COMPARE_OPS,
+  kinds: COMPARE_KINDS,
+  conditions: [
+    `a non-empty list of at most ${MAX_ITEM_COMPARES} entries, each exactly { field, op, to } (no other key, no repeated entry): "field op to" is read left to right, so { field: "Due date", op: ">=", to: "Invoice date" } is Due date >= Invoice date; op is one of ${COMPARE_OPS.join(" ")}`,
+    'field and to are paths to signed scalar fields of ONE item: a signed name, or names joined by "." into object fields (values.price; 1 to 3 segments; a name may hold spaces); a path through a list, or ending in an object or list, is refused; field and to must differ',
+    `each side is one of ${COMPARE_KINDS.join(", ")} and both sides are the SAME kind; two money sides must sign identical currency and unit sets (date sides may differ in lang or months, number sides in fromText: parsed values are compared)`,
+    "the PARSED values are compared (a number, a money amount, a date, a time), never the raw text; -0 equals 0",
+    "an entry is skipped when either side did not parse in that item: missing, wrong-type (null too), bad-number, bad-money, bad-date, bad-time or unreadable (the field's own red already says so); a side red only on a bound (under, over) is still compared, so both reds appear",
+    "two money sides read with different currency symbols or unit texts (possible only when a side signs several) are #<i>:<field>:compare-unlike:<op>:<to> whatever the op; a failed comparison is #<i>:<field>:compare-failed:<op>:<to>; neither carries a value; they follow all of an item's field reds, in the signed order of the list",
+  ],
+  example: {
+    check: { id: "invoice-dates", rule: "itemShape", field: "items", fields: { "Invoice number": { kind: "text", required: true, minChars: 1 }, "Invoice date": { kind: "date", required: true }, "Due date": { kind: "date", required: true } }, compare: [{ field: "Due date", op: ">=", to: "Invoice date" }] },
+    output: { items: [{ "Invoice number": "A-1", "Invoice date": "2026-03-01", "Due date": "2026-03-10" }] },
+  },
+};
+const ITEM_UNIQUE = {
+  type: "item-unique",
+  required: false,
+  maxEntries: MAX_ITEM_UNIQUE,
+  maxFields: MAX_UNIQUE_FIELDS,
+  kinds: UNIQUE_KINDS,
+  keys: { fields: { type: "string-list", required: true, minItems: 1, maxItems: MAX_UNIQUE_FIELDS }, ignoreCase: IGNORE_CASE },
+  conditions: [
+    `a non-empty list of at most ${MAX_ITEM_UNIQUE} entries, each { fields, ignoreCase? }: no two ITEMS of the list may hold the same key; each entry is its own rule (two entries are not one combined key); a repeated entry (same fields in order, same ignoreCase) is refused`,
+    `fields is a COMPOUND key of 1 to ${MAX_UNIQUE_FIELDS} paths (the same path grammar as compare, no path twice), each a signed scalar of kind ${UNIQUE_KINDS.join(", ")}; a list or object is refused`,
+    "keys are compared like a list's unique: text exact, number by value (-0 is 0), money by currency or unit AND amount, date and time by their canonical value, oneOf folded when the field signs ignoreCase, url trimmed, boolean by value; the entry's ignoreCase: true additionally folds text and oneOf parts with toLowerCase (refused when the entry holds none); the default is exact",
+    "an item is left out of an entry when any of its key fields did not parse (missing, wrong-type, bad-number, bad-money, bad-date, bad-time, unreadable); a value that was read but is red on a bound or limit still takes part",
+    "a later item with a key an EARLIER item already held is #<j>:duplicate-of:<i>:<k>, an item-level red (no field path): i is the FIRST item that held the key (the first holder is never red) and k the entry's index in the list; no value is carried",
+  ],
+  example: {
+    check: { id: "flights", rule: "itemShape", field: "items", minItems: 3, maxItems: 3, fields: { airline: { kind: "text", required: true, minChars: 1 }, flight: { kind: "text", required: true, minChars: 1 }, price: { kind: "money", required: true, currency: ["$"] } }, uniqueBy: [{ fields: ["airline", "flight"] }] },
+    output: { items: [{ airline: "KL", flight: "641", price: "$310" }, { airline: "AF", flight: "641", price: "$300" }, { airline: "KL", flight: "642", price: "$290" }] },
+  },
 };
 
 const OK = Object.freeze({});
@@ -1548,7 +1603,7 @@ function runItemShape(ctx, c) {
   return evalItemShape(c, r.value);
 }
 RULES.itemShape = {
-  fields: { field: FIELD, minItems: { type: "integer", required: false, min: 0, max: MAX_LIST }, maxItems: { type: "integer", required: false, min: 1, max: MAX_LIST }, fields: ITEM_FIELDS },
+  fields: { field: FIELD, minItems: { type: "integer", required: false, min: 0, max: MAX_LIST }, maxItems: { type: "integer", required: false, min: 1, max: MAX_LIST }, fields: ITEM_FIELDS, compare: ITEM_COMPARE, uniqueBy: ITEM_UNIQUE },
   run: runItemShape,
   example: {
     check: {
@@ -1585,8 +1640,10 @@ function describeField(name, d) {
   if (d.type === "item-fields") {
     if (d.nested) return `${name}${d.required ? "" : "?"}: field specs, the same grammar as the top-level fields`;
     const kinds = Object.entries(d.kinds).map(([k, fs]) => `${k}${Object.keys(fs).length ? ` { ${Object.keys(fs).map((n) => describeField(n, fs[n])).join(", ")} }` : ""}`).join("; ");
-    return `${name}${d.required ? "" : "?"}: object of 1-${d.maxFields} field name -> spec { kind: ${d.common.kind.enum.map((e) => JSON.stringify(e)).join(" | ")}, required?: boolean = false, ...the kind's options } [kinds: ${kinds}] [${d.conditions.join("; ")}]`;
+    return `${name}${d.required ? "" : "?"}: object of 1-${d.maxFields} field name -> spec { kind: ${d.common.kind.enum.map((e) => JSON.stringify(e)).join(" | ")}, required?: boolean = false, requiredWhen?: { field, in, ignoreCase? }, ...the kind's options } [kinds: ${kinds}] [${d.conditions.join("; ")}]`;
   }
+  if (d.type === "item-compare") return `${name}?: non-empty list (max ${d.maxEntries}) of { field, op: ${d.ops.map((o) => JSON.stringify(o)).join(" | ")}, to } [${d.conditions.join("; ")}]`;
+  if (d.type === "item-unique") return `${name}?: non-empty list (max ${d.maxEntries}) of { fields: 1-${d.maxFields} paths, ignoreCase?: boolean = false } [${d.conditions.join("; ")}]`;
   if (d.type === "item-of") return `${name}${d.required ? "" : "?"}: the spec of each entry { kind: ${ITEM_OF_KINDS.map((e) => JSON.stringify(e)).join(" | ")}, ...that kind's own options (no required) }`;
   if (d.type === "bound") return `${name}${d.required ? "" : "?"}: bound (number for number/money, string for date/time)`;
   if (d.type === "explanation") return `${name}?: string (the signer's explanation; never decides)`;
@@ -1821,7 +1878,7 @@ function checkItemSpec(d, spec, w, depth, budget, ofMode) {
   if (ofMode && !ITEM_OF_KINDS.includes(kind)) throw fail(`${w}.kind`, `must be a scalar kind (${ITEM_OF_KINDS.join(", ")}); a list holds no ${kind}`);
   const kf = d.kinds[kind];
   for (const k of Object.keys(spec)) {
-    if (k !== "kind" && (ofMode || k !== "required") && !Object.hasOwn(kf, k)) throw fail(`${w}.${k}`, `is not a recognised option for kind ${kind}${ofMode ? " as the entries of a list" : ""}`);
+    if (k !== "kind" && (ofMode || (k !== "required" && k !== "requiredWhen")) && !Object.hasOwn(kf, k)) throw fail(`${w}.${k}`, `is not a recognised option for kind ${kind}${ofMode ? " as the entries of a list" : ""}`);
   }
   if (spec.required !== undefined) checkValue(d.common.required, spec.required, `${w}.required`);
   for (const [k, fd] of Object.entries(kf)) {
@@ -1875,6 +1932,100 @@ function checkItemFields(d, v, where, depth, budget) {
     if (RESERVED_REASON_WORDS.includes(name)) throw fail(w, `is a field name that is a reserved reason word (${name}); a red item would print the same for two different reds`);
     checkItemSpec(d, v[name], w, depth, budget, false);
   }
+  for (const name of names) if (v[name].requiredWhen !== undefined) checkRequiredWhen(d, v, name, `${where}.${name}`);
+}
+
+/** `requiredWhen` (RULED #85) of the field `name` among its siblings `v`. Every refusal names its path. */
+function checkRequiredWhen(d, v, name, w) {
+  const spec = v[name];
+  const rw = spec.requiredWhen;
+  const at = `${w}.requiredWhen`;
+  if (!isPlainObject(rw)) throw fail(at, "must be an object { field, in, ignoreCase? }");
+  if (spec.required === true) throw fail(at, "is refused together with required: true (a field that is always required has nothing conditional; sign one)");
+  for (const k of Object.keys(rw)) if (!Object.hasOwn(d.common.requiredWhen.keys, k)) throw fail(`${at}.${k}`, "is not a recognised option of requiredWhen (field, in, ignoreCase)");
+  for (const k of ["field", "in"]) if (rw[k] === undefined) throw fail(`${at}.${k}`, `is required for requiredWhen`);
+  if (typeof rw.field !== "string" || blank(rw.field)) throw fail(`${at}.field`, "must be the non-blank name of a sibling field");
+  if (rw.field === name) throw fail(`${at}.field`, "names the field itself (a field cannot be its own trigger)");
+  if (!Object.hasOwn(v, rw.field)) throw fail(`${at}.field`, `names ${JSON.stringify(clip(rw.field))}, which is not a field beside this one (a trigger is a sibling in the same fields object, by plain name)`);
+  const trig = v[rw.field];
+  if (!d.common.requiredWhen.triggerKinds.includes(trig.kind)) throw fail(`${at}.field`, `names a ${trig.kind} field; a trigger must be one of ${d.common.requiredWhen.triggerKinds.join(", ")}`);
+  checkValue(d.common.requiredWhen.keys.in, rw.in, `${at}.in`);
+  if (rw.ignoreCase !== undefined) checkValue(d.common.requiredWhen.keys.ignoreCase, rw.ignoreCase, `${at}.ignoreCase`);
+  if (rw.ignoreCase === true) noFoldDuplicates(rw.in, `${at}.in`);
+  if (trig.kind === "oneOf") {
+    const fold = trig.ignoreCase === true;
+    const can = new Set(fold ? trig.values.map((x) => x.toLowerCase()) : trig.values);
+    rw.in.forEach((x, j) => {
+      if (!can.has(fold ? x.toLowerCase() : x)) throw fail(`${at}.in[${j}]`, `is not one of the values of the oneOf field ${JSON.stringify(clip(rw.field))}, so it could never match`);
+    });
+  }
+}
+
+/** `compare` and `uniqueBy` (RULED #85) of an itemShape check `c`, against its own `fields`. Every refusal names its path. */
+function checkItemRefs(c, where) {
+  /** The signed scalar a path names, or a refusal at `w`. */
+  const scalar = (path, w, kinds, what) => {
+    if (typeof path !== "string" || blank(path)) throw fail(w, "must be a non-blank path (a signed field name, or names joined by \".\" into object fields)");
+    const r = resolveItemPath(c.fields, path);
+    if (r.why === "unknown") throw fail(w, `${JSON.stringify(clip(path))} is not a signed field (a name, or names joined by "." into object fields)`);
+    if (r.why === "through-list") throw fail(w, `${JSON.stringify(clip(path))} goes through a list field (a list entry is never ${what})`);
+    if (r.why === "not-object") throw fail(w, `${JSON.stringify(clip(path))} goes through a field that is not an object`);
+    if (!kinds.includes(r.spec.kind)) throw fail(w, `${JSON.stringify(clip(path))} is a ${r.spec.kind} field; ${what} takes one of ${kinds.join(", ")}`);
+    return r.spec;
+  };
+  const sameSet = (a, b) => {
+    const x = new Set([].concat(a ?? []));
+    const y = new Set([].concat(b ?? []));
+    return x.size === y.size && [...x].every((z) => y.has(z));
+  };
+  if (c.compare !== undefined) {
+    const w0 = `${where}.compare`;
+    const dc = RULES.itemShape.fields.compare;
+    if (!Array.isArray(c.compare) || c.compare.length < 1) throw fail(w0, "must be a non-empty array of { field, op, to }");
+    if (c.compare.length > dc.maxEntries) throw fail(w0, `must hold at most ${dc.maxEntries} entries`);
+    const seen = new Set();
+    c.compare.forEach((e, k) => {
+      const w = `${w0}[${k}]`;
+      if (!isPlainObject(e)) throw fail(w, "must be an object { field, op, to }");
+      for (const key of Object.keys(e)) if (!["field", "op", "to"].includes(key)) throw fail(`${w}.${key}`, "is not a recognised key of a compare entry (field, op, to)");
+      for (const key of ["field", "op", "to"]) if (e[key] === undefined) throw fail(`${w}.${key}`, "is required");
+      if (typeof e.op !== "string" || !dc.ops.includes(e.op)) throw fail(`${w}.op`, `must be one of ${dc.ops.map((o) => JSON.stringify(o)).join(", ")}`);
+      const fs = scalar(e.field, `${w}.field`, dc.kinds, "compare");
+      const ts = scalar(e.to, `${w}.to`, dc.kinds, "compare");
+      if (e.field === e.to) throw fail(`${w}.to`, "is the same field as field (a field compared with itself)");
+      if (fs.kind !== ts.kind) throw fail(`${w}.to`, `is a ${ts.kind} field and field is a ${fs.kind} field; only like kinds are compared`);
+      if (fs.kind === "money" && !(sameSet(fs.currency, ts.currency) && sameSet(fs.unit, ts.unit))) throw fail(`${w}.to`, "signs a different currency or unit set than field (the same amount in two currencies is never comparable)");
+      const sig = JSON.stringify([e.field, e.op, e.to]);
+      if (seen.has(sig)) throw fail(w, "repeats an earlier compare entry");
+      seen.add(sig);
+    });
+  }
+  if (c.uniqueBy !== undefined) {
+    const w0 = `${where}.uniqueBy`;
+    const du = RULES.itemShape.fields.uniqueBy;
+    if (!Array.isArray(c.uniqueBy) || c.uniqueBy.length < 1) throw fail(w0, "must be a non-empty array of { fields, ignoreCase? }");
+    if (c.uniqueBy.length > du.maxEntries) throw fail(w0, `must hold at most ${du.maxEntries} entries`);
+    const seen = new Set();
+    c.uniqueBy.forEach((e, k) => {
+      const w = `${w0}[${k}]`;
+      if (!isPlainObject(e)) throw fail(w, "must be an object { fields, ignoreCase? }");
+      for (const key of Object.keys(e)) if (!Object.hasOwn(du.keys, key)) throw fail(`${w}.${key}`, "is not a recognised key of a uniqueBy entry (fields, ignoreCase)");
+      if (e.fields === undefined) throw fail(`${w}.fields`, "is required");
+      if (e.ignoreCase !== undefined) checkValue(du.keys.ignoreCase, e.ignoreCase, `${w}.ignoreCase`);
+      if (!Array.isArray(e.fields) || e.fields.length < 1) throw fail(`${w}.fields`, "must be a non-empty array of paths");
+      if (e.fields.length > du.maxFields) throw fail(`${w}.fields`, `must hold at most ${du.maxFields} paths`);
+      let foldable = false;
+      e.fields.forEach((f, j) => {
+        const spec = scalar(f, `${w}.fields[${j}]`, du.kinds, "uniqueBy");
+        if (e.fields.indexOf(f) !== j) throw fail(`${w}.fields[${j}]`, "repeats a path already in this key");
+        if (spec.kind === "text" || spec.kind === "oneOf") foldable = true;
+      });
+      if (e.ignoreCase === true && !foldable) throw fail(`${w}.ignoreCase`, "is true but the key holds no text or oneOf field, so it would do nothing");
+      const sig = JSON.stringify([e.fields, e.ignoreCase === true]);
+      if (seen.has(sig)) throw fail(w, "repeats an earlier uniqueBy entry");
+      seen.add(sig);
+    });
+  }
 }
 
 function checkValue(d, v, where) {
@@ -1883,6 +2034,9 @@ function checkValue(d, v, where) {
       return checkDecides(d, v, where);
     case "item-fields":
       return checkItemFields(d, v, where, 0, { n: 0 });
+    case "item-compare":
+    case "item-unique":
+      return; // checked against the check's own fields by checkItemRefs (it needs them)
     case "name":
       return checkName(v, where);
     case "string":
@@ -1970,6 +2124,7 @@ function validateCheck(c, where, inputNames) {
     if (have.length !== 1) throw fail(where, `needs exactly one of ${def.exactlyOne.join(", ")}`);
   }
   if (rule === "itemShape" && c.minItems !== undefined && c.maxItems !== undefined && c.minItems > c.maxItems) throw fail(`${where}.maxItems`, "must be >= minItems");
+  if (rule === "itemShape") checkItemRefs(c, where);
   if (rule === "atMost" && !c.order.includes(c.value)) throw fail(`${where}.value`, "must be one of order");
 }
 
