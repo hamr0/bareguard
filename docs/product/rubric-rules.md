@@ -112,7 +112,7 @@ An object output has no own key outside the signed list (a string output is the 
 - Red: `extra-keys` (`keys` = the extras, `allowed` = the signed list); `unreadable`.
 
 ### `itemShape`
-Every item of a list in the output has the signed fields, of the signed kinds, inside the signed bounds (RULED #83). It judges SHAPE only, never wording or truth: pair it with `cited` (same checkpoint) for truth, and with `jsonValid` when the list arrives as a JSON string (a string field is `not-a-list`, never parsed).
+Every item of a list in the output has the signed fields, of the signed kinds, inside the signed bounds (RULED #83). Like a Pydantic model, a Zod strict object, or a JSON Schema object with `properties`, `required` and `additionalProperties: false`, applied to each item of an array. It judges SHAPE only, never wording or truth: pair it with `cited` (same checkpoint) for truth, and with `jsonValid` when the list arrives as a JSON string (a string field is `not-a-list`, never parsed).
 - Fields: `field` (the output field holding the array), `minItems?` (integer >= 0), `maxItems?` (integer >= 1, not below `minItems`; each at most 100,000, the `too-many` cap, and a larger one is refused at `createRubric` with `e.path` at the option), `fields` (field name -> spec; 1 to 50 names per `fields` object, at most 200 specs across the whole check).
 - A spec is `{ kind, required?, ...options }`; `required` defaults to false. An option the kind does not list is refused at `createRubric` (`e.path` names it). A signed field name is a non-blank string of at most 128 characters holding none of `.`, `:`, `[`, `]` (they separate the path in a red item), and not equal to a reason word (`missing`, `unknown-field`, `wrong-type`, `too-short`, `too-long`, `under`, `over`, `not-one-of`, `bad-number`, `bad-money`, `bad-date`, `bad-time`, `bad-url`, `item-not-object`, `unreadable`, `not-a-list`, `count-under`, `count-over`, `too-many`, `duplicate`, `wrong-value`), at any nesting level. The same lists are machine-readable: `rubricVocabulary.rules.itemShape.fields.fields` carries `reservedNames` (the reason words above), `nameForbiddenChars` (`[".", ":", "[", "]"]`) and `nameMaxLength` (128), the very values `createRubric` enforces.
 - Example: `{ id: "jobs", rule: "itemShape", field: "items", fields: { title: { kind: "text", required: true, minChars: 1, maxChars: 120 }, status: { kind: "oneOf", required: true, values: ["in progress", "closed", "finished"] }, summary: { kind: "text", required: true, maxChars: 200 }, link: { kind: "url", required: true }, nonstop: { kind: "boolean", required: true, equals: true }, tags: { kind: "list", of: { kind: "text", minChars: 1, maxChars: 40 }, minEntries: 1, maxEntries: 5, unique: true } } }`
@@ -188,7 +188,7 @@ A string field ranks at or below the signed `value` in the ordered list `order` 
 ## Format
 
 ### `jsonValid`
-The string field is valid JSON (ruling #75; a bareloop ask). No `strict`.
+The string field is valid JSON (ruling #75; a bareloop ask). No `strict`. Like asking whether `JSON.parse` / `json.loads` accepts the string (it IS `JSON.parse`; no schema).
 - Fields: `field`.
 - Green when `JSON.parse` accepts the whole string: any JSON value, so `1`, `"x"`, `null`, arrays and objects all pass; surrounding whitespace is fine. It checks syntax only, not shape.
 - Example: `{ id: "reply", rule: "jsonValid", field: "text" }`
