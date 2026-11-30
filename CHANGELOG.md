@@ -3,6 +3,16 @@
 All notable changes to bareguard are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
 
+## [Unreleased]
+
+### Docs
+
+- **Agent risk map: `docs/wiki/agent-risk-map.md`.** Lists the 10 generic doors an agent acts through. For each risk it names who covers it (bareguard, rwxmap, barebox as reported by barebox, or the harness) and what stays open.
+- **Six allowlist-first lockdown recipes** in the same page, using existing config only: untrusted-input `flags`, browser rwx with `net.allowDomains`, a closed `bash.allow` that reads `cmd`, a closed `net.allowDomains`, `fs` scopes, and MCP tools in the allowlist.
+- **README: new "Agent risk surfaces" section** linking the map. `docs/index.md` regenerated (line counts).
+- No code changes.
+
+
 ## [0.39.0] - 2026-11-30
 
 ### Added
