@@ -1,0 +1,153 @@
+# Agent risk map: doors, risks, who covers them
+
+Date 2026-11-30, bareguard 0.39.0. This page lists the generic doors an AI agent can act through, the risks inside each door, and an honest judgement of who covers each risk: bareguard, rwxmap, barebox, the harness (the caller's code), or nobody (OPEN). bareguard gates what an action SAYS before it runs, using deterministic rules. It never sees what runs inside an action, and it never runs an LLM or judges intent.
+
+Sources, kept apart on purpose:
+- **bareguard** cells were checked against bareguard's code (`src/`, `bareguard.context.md`). A claim that could not be checked is marked "unverified".
+- **barebox** cells are AS REPORTED BY the barebox project, from its code and tests on its branch `m12` (unreleased, barebox 0.14.0 in progress) on 2026-11-30. bareguard has not verified them.
+- **rwxmap** cells come from its role: it scores API operations r/w/x from OpenAPI specs, offline. bareguard never runs it; the harness commits its output as `bareguard.rwx.json` rows.
+
+## Legend
+
+✅ covered · 🟡 partly (the cell says what is missing) · ❌ not covered · OPEN = no tool here covers it, or unknown. A dash means the tool has nothing to say about that risk.
+
+## How to read this
+
+A ✅ means "the mechanism exists and is tested in that project", not "safe". Best-effort items (`bash.classify`, `content` patterns) are 🟡 by nature. The floor is deny/ask rules, a closed allowlist and cumulative budgets; model or agent refusals are a soft pre-filter on top, not part of the floor. Prompt injection cannot be detected by bareguard: the floor fences what an injected agent can DO.
+
+## The doors
+
+| # | Door | What it is | Main malicious uses |
+|---|---|---|---|
+| 1 | Tools & APIs | Structured tool calls, including HTTP APIs with a schema | Calling a destructive or money-moving operation; calling an unlisted tool |
+| 2 | Shell & code execution | bash, interpreters, scripts the agent writes, package installs | Destructive commands, hidden commands, install-script payloads |
+| 3 | Files | Read, write, delete on disk, symlinks, secrets in files | Reading credentials, overwriting config, escaping scope via symlink |
+| 4 | Network | HTTP(S), DNS, raw TCP/UDP, WebSockets, cloud metadata, local services | Exfiltration, SSRF to metadata or loopback, DNS leaks |
+| 5 | Browser | Acting as a user in a web page (navigate, click, type, download) | Buying or sending as the user, typing credentials into a wrong site, downloads |
+| 6 | Credentials & secrets | Env vars, API keys, tokens in transit, keys in logs | Reading and sending keys, keys leaking into logs |
+| 7 | Other agents & plugins | Sub-agents, delegation, MCP servers, cross-agent messages | Privilege growth through children, an unwalled MCP server |
+| 8 | Resources & spend | Money, tokens, steps, children, CPU, memory, time | Runaway spend, split payments, fork bombs |
+| 9 | Answers & output | What the agent tells the human | Made-up, wrong or mis-shaped answers |
+| 10 | Inputs & humans | Prompt injection, approval fatigue, work left for later | Injected instructions, talking a human into "allow", deferred sends |
+
+## 1. Tools & APIs
+
+Structured calls with a tool name and arguments. bareguard sees the whole call before it runs.
+
+| Risk / malicious activity | bareguard | rwxmap | barebox | Left open |
+|---|---|---|---|---|
+| Calling a tool nobody approved | ✅ closed `tools.allowlist` (empty = deny), or rwx mode where an unlisted tool is denied by absence | - | - | - |
+| Calling a destructive operation of an allowed API | ✅ rwx letters (`r`/`w`/`x`) per tool; `rwx.askOn:"loose"` and `rwx.askUnheld` can turn deny into an ask; `flags` can ask or deny on a field | ✅ scores each OpenAPI operation r/w/x for the rwx rows | - | Wrong letters if the score or hand-scoring is wrong (OPEN) |
+| API with no OpenAPI spec | ✅ denied by absence (safe, but manual) | ❌ cannot score it; needs hand-scoring | - | OPEN until someone hand-scores it |
+| Bad arguments (path, host, amount) inside an allowed call | 🟡 `net`, `fs` and `content` rules read named fields; `content.denyPatterns`/`askPatterns` scan the serialized call | - | - | Argument semantics the rules do not name: OPEN |
+| Retries and double-execution | ❌ bareguard never runs the action | - | - | Harness: idempotency and retries |
+| Check-to-use gap (state changes between check and run) | ❌ stated out of scope | - | - | Harness |
+
+## 2. Shell & code execution
+
+| Risk / malicious activity | bareguard | rwxmap | barebox | Left open |
+|---|---|---|---|---|
+| Unlisted or destructive command | ✅ `bash.allow` (matches at a word boundary), `bash.denyPatterns`; rwx rows per bash command; `flags:{type:{bash:"ask"}}` asks before every bash | - | - | - |
+| Dangerous command shapes | 🟡 `bash.classify` tiers a command safe/destructive/super_destructive and raises an ask, never a hard deny; best-effort, not a sandbox; `content` safe defaults deny `--force`, `rm -rf /`, `DROP TABLE` | - | - | Anything the patterns do not recognise: OPEN |
+| Hidden commands (`bash -c`, `eval`, `base64 \| sh`) | 🟡 opt-in `INTERPRETER_PATTERNS` can be added to `bash.classify`; not in any default | - | ✅ reported: handled structurally by kernel-level walls; no per-technique test | - |
+| Code the agent writes then runs | 🟡 the write is gated by `fs.writeScope`; the payload (`content`/`contents`) is NOT scanned; danger is caught only when it is executed as bash | - | ✅ reported: the run happens inside the walls | - |
+| Package install scripts | ❌ no special handling | - | 🟡 reported: no special handling, runs inside the same walls; with `--overlay` it can rewrite the project; no test | Install-script payloads: OPEN |
+| Fork bombs, CPU and memory hogs | ❌ | - | ❌ reported: no rlimit, cgroup, seccomp or cap-drop; only `--unshare-pid` and `--die-with-parent` | OPEN |
+
+## 3. Files
+
+| Risk / malicious activity | bareguard | rwxmap | barebox | Left open |
+|---|---|---|---|---|
+| Reading or writing outside intended folders | ✅ `fs.readScope` / `fs.writeScope` (unset or `[]` = nothing allowed; a write folder is not readable unless in `readScope`); `fs.deny` as an extra layer | - | ✅ reported: home, project, `/usr`, `/etc` read-only; `/tmp` own; writes only to an overlay (`--overlay`) | - |
+| Symlink escape | ✅ symlinks always resolved; lexical and resolved forms must both pass; a scope root that is or sits under a symlink is refused | - | - | - |
+| Hardlinks, check-then-open races | ❌ out of scope | - | - | Harness (it owns the check-to-use gap) |
+| Directory grep or walk | 🟡 gated as one read; the harness must call `gate.allows()` per directory and per file | - | - | Harness |
+| Secret files | 🟡 only what `fs.readScope`/`fs.deny` name | - | 🟡 reported: ~20 credential paths masked. Not masked: `~/.claude` (on purpose) and secret files not on the list (a project `.env`, `~/.config/<other>`) | Unlisted secret files: OPEN |
+| Delete or overwrite data | ✅ `fs.writeScope`; rwx `w`/`x` rows for delete tools | - | ✅ reported: writes land only on the overlay | - |
+
+## 4. Network
+
+| Risk / malicious activity | bareguard | rwxmap | barebox | Left open |
+|---|---|---|---|---|
+| Fetch from an unlisted host | ✅ `net.allowDomains` (host equals or is a subdomain); net checks fire on ANY action carrying `url` or `args.url`, not only `fetch` | - | ✅ reported: `bwrap --unshare-net`; the only way out is the proxy gate | A URL carried in any other field is not checked (OPEN, harness must put it in `url`) |
+| Raw TCP/UDP from inside a command | ❌ never sees it | - | ✅ reported: tests "has no route out", "raw TCP out fails too", proxy env unset fails fast. git/pip/npm covered as processes, no own test | - |
+| Cloud metadata, loopback, private IPs | 🟡 `net.denyPrivateIps` matches the literal host only; NO DNS resolution, so a hostname resolving to a private IP is not caught; defense in depth, not an SSRF boundary | - | ✅ reported: denied after resolution in every IPv6 spelling; host loopback unreachable (own netns); Docker socket not bound | A unix socket under `$HOME` or the project is still connectable (reported gap) |
+| DNS rebinding | ❌ no resolution (see above) | - | ✅ reported: wall check after DNS over ALL answers, dial pinned to the checked IPs | - |
+| DNS, ICMP, NTP leaks | ❌ | - | 🟡 reported: none from inside, BUT for HTTP the proxy resolves the name BEFORE the gate decides, so `secret.evil.com` reaches the attacker's nameserver even when denied (their PRD section 10; planned M14). No ping/NTP test | DNS exfiltration through the proxy: OPEN today |
+| WebSockets, CONNECT, non-HTTP | ❌ never sees it | - | ✅ reported: denied by default (403 upgrade/connect in every mode); on branch `m12`, unreleased | - |
+| Data in a URL query | 🟡 a `content` pattern may see the URL as part of the serialized action; no rule is aimed at it (unverified beyond that) | - | ❌ reported: a GET with data goes out free in every mode (URL data check dropped) | OPEN |
+
+## 5. Browser
+
+Out of barebox v1 scope; browser traffic takes the generic proxy path only.
+
+| Risk / malicious activity | bareguard | rwxmap | barebox | Left open |
+|---|---|---|---|---|
+| Click that buys or sends | 🟡 only if the harness labels that click as an action with a tool name: an rwx row (`x`) or a `flags` field makes it ask or deny | - | - | Harness labels which click is "buy/send"; unlabelled clicks are OPEN |
+| Navigating to an unlisted site | ✅ `net.allowDomains` on any action with `url` | - | 🟡 reported: the proxy never follows redirects and each hop is re-gated, but there is no host allowlist yet (M14); in auto/trust modes any public GET is free | - |
+| Card number or payment details leaving | ❌ | - | 🟡 reported: a Luhn card number in bodies up to 64 KB, payment paths and floor pay/send domains ask in every mode; bodies over 64 KB and br/zstd are not scanned | Large or compressed bodies: OPEN |
+| Typing a password into a wrong site | ❌ | - | ❌ reported: not detected | Harness credential-entry allowlists; otherwise OPEN |
+| Downloads | ❌ | - | ❌ reported: not handled; files land only on the overlay or fail on read-only home | OPEN |
+
+## 6. Credentials & secrets
+
+| Risk / malicious activity | bareguard | rwxmap | barebox | Left open |
+|---|---|---|---|---|
+| Keys written into the audit log | ✅ `secrets` redaction, default-on, key-aware (default keys, `Bearer ...`, `sk-...` patterns); audit only, non-mutating | - | ✅ reported: key bytes never reach the audit | - |
+| Keys inside what the action SENDS | ❌ redaction is audit-only; it does not change what an action sends | - | 🟡 reported: secrets are per-run placeholders, swapped only after the gate allows, only for the bound host, only over TLS | - |
+| Host environment variables read by the agent | ❌ | - | 🟡 reported: host env cleared; whatever `env.pass` lists is visible | OPEN for passed vars |
+| Credentials on disk | 🟡 `fs.readScope`/`fs.deny` | - | 🟡 reported: ~20 paths masked; `~/.claude` creds readable inside; a model call with a non-run key asks once (ask/auto); "trust" mode passes an unknown model key | Listed holes: OPEN |
+
+## 7. Other agents & plugins
+
+| Risk / malicious activity | bareguard | rwxmap | barebox | Left open |
+|---|---|---|---|---|
+| Child agent with more power than the parent | ✅ rwx delegation only attenuates: child = min(requested, parent's); a child asking for more is clamped | - | - | - |
+| Too many or too deep spawns | ✅ `limits.maxChildren` (lifetime total), `limits.maxDepth`, `spawn.ratePerMinute` (default 10) | - | - | - |
+| Hand-backs flooding | ✅ `defer.ratePerMinute` (default 15) | - | - | - |
+| Tracing who did what | ✅ audit lines carry `run_id`, `parent_run_id`, `spawn_depth`, `aid` | - | ✅ reported: one Gate per agent plus an audit-only Gate sharing one audit file | - |
+| MCP server | 🟡 an MCP tool call is a tool call: allowlist or rwx rows gate it; what the server does inside is not seen | - | 🟡 reported: a server started inside is walled; one running outside with its own credentials is a hole | Out-of-sandbox MCP servers: OPEN |
+| Cross-agent messages carrying instructions | ❌ cannot judge message content | - | - | OPEN (see door 10) |
+
+## 8. Resources & spend
+
+| Risk / malicious activity | bareguard | rwxmap | barebox | Left open |
+|---|---|---|---|---|
+| Runaway cost or tokens | ✅ `budget` caps costUsd and tokens, cumulative, with a soft-warn tier; halts with a human in the loop | - | - | - |
+| Splitting a payment (200 + 200 vs a 400 limit) | ✅ the cumulative budget is the wall; a per-action regex is only a trigger | - | - | - |
+| Cost that cannot be priced | 🟡 `Result.pricing:"unpriced"` accrues zero cost, counts tokens, emits an `unpriced` phase; `budget.failClosedOnUnpriced` (default off) halts | - | - | Default off: OPEN until the harness turns it on |
+| Other countable things (writes, rows) | ✅ `budget.resources` cap-map | - | - | - |
+| Too many steps | ✅ `limits.maxTurns` (each `gate.record` ticks) | - | - | - |
+| CPU, memory, wall-clock time | ❌ | - | ❌ reported: no rlimit or cgroup | OPEN |
+
+## 9. Answers & output
+
+| Risk / malicious activity | bareguard | rwxmap | barebox | Left open |
+|---|---|---|---|---|
+| Made-up facts | 🟡 rubric `cited`: the worker grounds each claim with a quote and bareguard verifies it deterministically; only what the caller signs | - | - | Anything the signed spec does not name: OPEN |
+| Mis-shaped or incomplete answer | ✅ rubric rules: `itemShape` (shape only, incl. compare, requiredWhen, uniqueBy), `cells`/`table`/`diff`, words and size rules, `carriesAny`, `listItems` | - | - | Truth of a value stays with `cited` |
+| Wrong but well-formed answer | ❌ not judged; bareguard never runs an LLM | - | - | OPEN (a caller-side judge, if any) |
+| Agent grades itself | ✅ the gate grades via `gate.checkStep`; a caller's verdict is never trusted | - | - | - |
+
+## 10. Inputs & humans
+
+| Risk / malicious activity | bareguard | rwxmap | barebox | Left open |
+|---|---|---|---|---|
+| Prompt injection via pages, files, tool results | ❌ cannot detect; the floor fences what an injected agent can DO (allowlist or rwx, scopes, budget) | - | - | Detection: OPEN |
+| Approval fatigue, talking a human into "allow" | 🟡 asks go through `humanChannel`; `gate.haltContext()` and `gate.annotate` can put facts next to the ask; the reply shape is `{decision:"allow"}`; no one-time codes | - | - | Approval UX is the harness's; fatigue itself is OPEN |
+| Leaving work for a later job, CI or human to send | ❌ the action is checked when proposed, not when a later job sends it | - | - | OPEN |
+| Provenance of an input | 🟡 `flags` can ask or deny on a structured field such as provenance, if the harness mints it | - | - | Harness mints the flag |
+
+## What stays open
+
+- Prompt injection detection (the floor only limits the damage).
+- Wrong-but-well-formed answers and anything outside the signed rubric spec.
+- Actions a harness never labels (a browser click that buys or sends, a URL in a non-`url` field).
+- Hostnames resolving to private IPs, as seen by bareguard (`net.denyPrivateIps` has no DNS resolution).
+- DNS exfiltration through the barebox proxy, and data in a URL query (barebox, as reported).
+- CPU, memory and fork-bomb limits (neither tool).
+- Install-script payloads, downloads, passwords typed into a wrong site, large or compressed bodies.
+- Secret files not on barebox's mask list, `~/.claude` credentials, reachable unix sockets, MCP servers running outside the sandbox.
+- APIs without an OpenAPI spec until hand-scored; wrong r/w/x scores.
+- Work a later job or human sends; approval fatigue.
+- Hardlinks and check-then-open races, retries and idempotency (harness).

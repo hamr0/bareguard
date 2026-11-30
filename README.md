@@ -168,6 +168,14 @@ console.log(r.verdict, (await gate.check(advance(r))).outcome); // green allow
 
 `annotate` is transport for a fact you computed (bareguard never decides it): `await gate.annotate({ surface: true, verdict: "broke", where: "..." })`, then `gate.drainAnnotations()`. Reversibility is read from the gated action's type via `axisB.reversible`, never from the fact. The gate keeps the newest 256 facts (a flood of `surface:false` facts evicts first; each eviction run is recorded as an `annotate_dropped` audit row), and a `meta` over 1000 bytes loses its largest top-level keys, not all of them (`_truncated`, `bytes` and `_droppedKeys` say what went). Contract: [`bareguard.context.md`](bareguard.context.md#recipe-11-axis-b--surface-a-return-time-judge-fact-on-the-next-approval).
 
+## Agent risk surfaces
+
+bareguard gates what an agent's actions *say* (tools, risk letters, spend, files and URLs named, human asks, answer checks). It does not see what runs inside a command or on the wire; that is a sandbox's job ([barebox](https://github.com/hamr0/barebox)), and some risks are open.
+
+Doors: tools & APIs, shell & code, files, network, browser, credentials, other agents & plugins, resources & spend, answers & output, inputs & humans.
+
+Full map, with who covers each risk and what stays open: [agent-risk-map.md](https://github.com/hamr0/bareguard/blob/main/docs/wiki/agent-risk-map.md).
+
 ## bare suite
 
 - **Hands** · [barebrowse](https://github.com/hamr0/barebrowse) · [baremobile](https://github.com/hamr0/baremobile) · [beeperbox](https://github.com/hamr0/beeperbox)
