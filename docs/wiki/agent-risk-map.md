@@ -71,7 +71,7 @@ Structured calls with a tool name and arguments. bareguard sees the whole call b
 |---|---|---|---|---|
 | Fetch from an unlisted host | ✅ `net.allowDomains` (host equals or is a subdomain); net checks fire on ANY action carrying `url` or `args.url`, not only `fetch` | - | ✅ reported: `bwrap --unshare-net`; the only way out is the proxy gate | A URL carried in any other field is not checked (OPEN, harness must put it in `url`) |
 | Raw TCP/UDP from inside a command | ❌ never sees it | - | ✅ reported: tests "has no route out", "raw TCP out fails too", proxy env unset fails fast. git/pip/npm covered as processes, no own test | - |
-| Cloud metadata, loopback, private IPs | 🟡 `net.denyPrivateIps` matches the literal host only; NO DNS resolution, so a hostname resolving to a private IP is not caught; defense in depth, not an SSRF boundary | - | ✅ reported: denied after resolution in every IPv6 spelling; host loopback unreachable (own netns); Docker socket not bound | A unix socket under `$HOME` or the project is still connectable (reported gap) |
+| Cloud metadata, loopback, private IPs | 🟡 `net.denyPrivateIps` matches the literal host only; NO DNS resolution, so a hostname resolving to a private IP is not caught; defense in depth, not an SSRF boundary | - | ✅ reported: denied after resolution in every IPv6 spelling; host loopback unreachable (own netns); Docker socket not bound | Hostname to private IP: none when run inside barebox; bareguard alone does not resolve DNS. A unix socket under `$HOME` or the project is still connectable (reported gap) |
 | DNS rebinding | ❌ no resolution (see above) | - | ✅ reported: wall check after DNS over ALL answers, dial pinned to the checked IPs | - |
 | DNS, ICMP, NTP leaks | ❌ | - | 🟡 reported: none from inside, BUT for HTTP the proxy resolves the name BEFORE the gate decides, so `secret.evil.com` reaches the attacker's nameserver even when denied (their PRD section 10; planned M14). No ping/NTP test | DNS exfiltration through the proxy: OPEN today |
 | WebSockets, CONNECT, non-HTTP | ❌ never sees it | - | ✅ reported: denied by default (403 upgrade/connect in every mode); on branch `m12`, unreleased | - |
@@ -143,7 +143,6 @@ Out of barebox v1 scope; browser traffic takes the generic proxy path only.
 - Prompt injection detection (the floor only limits the damage).
 - Wrong-but-well-formed answers and anything outside the signed rubric spec.
 - Actions a harness never labels (a browser click that buys or sends, a URL in a non-`url` field).
-- Hostnames resolving to private IPs, as seen by bareguard (`net.denyPrivateIps` has no DNS resolution).
 - DNS exfiltration through the barebox proxy, and data in a URL query (barebox, as reported).
 - CPU, memory and fork-bomb limits (neither tool).
 - Install-script payloads, downloads, passwords typed into a wrong site, large or compressed bodies.
