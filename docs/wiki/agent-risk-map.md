@@ -138,6 +138,62 @@ Out of barebox v1 scope; browser traffic takes the generic proxy path only.
 | Leaving work for a later job, CI or human to send | ❌ the action is checked when proposed, not when a later job sends it | - | - | OPEN |
 | Provenance of an input | 🟡 `flags` can ask or deny on a structured field such as provenance, if the harness mints it | - | - | Harness mints the flag |
 
+## Lockdown recipes (what you can do today)
+
+Each recipe is an allowlist or a single structured switch, and gets most of the way for its risk. Config is the real `new Gate({...})` shape; the harness still has to put the right field on the action. Allowlist-first: unlisted means denied.
+
+**1. Untrusted input (limit prompt-injection damage).**
+Goal: an action built from outside content cannot run without a human.
+```js
+flags: { source: { web: "ask", email: "ask", file: "ask" } }   // or "deny"
+```
+The harness sets `source` on any action whose arguments came from a page, email or outside file. `flags` reads `action.source` flat (string, number or boolean value) and fires before the allowlist.
+Covers: injected instructions cannot act without a human. Does not cover: detecting the injection, or actions the harness did not mark.
+
+**2. Browser: allowlist where it may act.**
+Goal: look freely, act only with a human, navigate only to listed sites.
+```js
+rwx: { agent: "browser", agents: { browser: "r--" }, askUnheld: ["x"],
+       tools: { browse: "r", click: "x", type: "x", submit: "x" } },
+net: { allowDomains: ["example.com"] }
+```
+The agent holds read only; `click`/`type`/`submit` need `x`, so each asks the human (`rwx.ask`); an unlisted tool is denied. The navigation action must carry its target in `url` / `args.url`.
+Covers: no buy, send or typed password without a human; no navigation off the list. Does not cover: what the page does after it loads (barebox's wire).
+
+**3. Shell: only listed commands start.**
+Goal: a closed list of command starts, run inside barebox.
+```js
+bash: { allow: ["git status", "ls", "cat"] }
+```
+Matching is on a word boundary; any command with a shell metacharacter (`; | & $ < >` and similar) is denied. rwx `bash` rows (`{"git status": "r"}`) are the alternative, not combinable with `bash.allow`.
+Covers: only listed commands start. Does not cover: what a listed command does inside (barebox).
+
+**4. Data leaving via URLs.**
+Goal: no URL action to an unlisted host.
+```js
+net: { allowDomains: ["api.example.com"], denyPrivateIps: true }
+```
+Put every URL an action carries in `url` or `args.url`; net checks read only those. `allowDomains` matches the host or its subdomains.
+Covers: no URL action to an unlisted host. Does not cover: URLs inside shell commands (barebox), DNS (the literal host only, no resolution).
+
+**5. Files.**
+Goal: file tools touch only named folders.
+```js
+fs: { readScope: ["/work/in"], writeScope: ["/work/out"] }   // absolute or ~/x; unset or [] = nothing
+```
+A write folder is not readable unless it is also in `readScope`.
+Covers: file tools. Does not cover: shell reads (barebox).
+
+**6. MCP plug-ins.**
+Goal: only named MCP tools can be called; servers run inside barebox.
+```js
+tools: { allowlist: ["mcp:linear.app/*"] }     // or an rwx tools row per MCP tool
+```
+Treat each MCP tool call as a tool; unlisted is denied. Run MCP servers inside barebox, not beside it.
+Covers: which MCP tools may be called. Does not cover: an MCP server's own network if it runs outside the sandbox.
+
+Not offered on purpose: key-shape deny lists, network-word bash patterns, per-field URL scanning. Each would catch a small share and invite patching; the allowlists above and barebox's wire cover the same risks better.
+
 ## What stays open
 
 - Prompt injection detection (the floor only limits the damage).
