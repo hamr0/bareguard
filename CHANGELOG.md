@@ -3,13 +3,13 @@
 All notable changes to bareguard are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
 
-## [Unreleased]
+## [0.40.0] - 2026-12-01
 
 ### Breaking
 
 - **Closed defaults (ruling #86).** An unset `tools.allowlist` (no `rwx`), `bash.allow` or `net.allowDomains` no longer allows: the action ASKS with the new rules `tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset`. With no `humanChannel` an ask is a deny; a human `{decision:"allow"}` lets that one action through (`humanChannel.allow`). `fs` is unchanged (unset = deny `fs.*.unset`).
 - **`["*"]` opens an area on purpose.** `tools.allowlist: ["*"]` always worked; `bash.allow: ["*"]` (any command, the shell-metacharacter check skipped; `denyPatterns`, `content`, `flags`, `bash.classify` still run) and `net.allowDomains: ["*"]` (any host) are new meanings. `"*"` mixed with other entries in `bash.allow` or `net.allowDomains` throws at construct and denies `bash.allow.invalid` / `net.allowDomains.invalid`.
-- **`net.denyPrivateIps` defaults ON**; only an explicit `false` turns it off. It is a hostname string check with no DNS: a public name that resolves to `10.x` passes. Loopback/private hosts DENY (not ask) unless it is `false`.
+- **`net.denyPrivateIps` defaults ON**; only an explicit `false` turns it off. Loopback/private hosts DENY (not ask) with rule `net.denyPrivateIps`. It also denies `localhost`, `*.localhost` (RFC 6761) and a host with one trailing dot (`localhost.`, `127.0.0.1.`). It is a hostname string check on the URL's literal host with no DNS: a public name that resolves to `10.x` passes. Box-style consumers whose wall checks private IPs after DNS set `denyPrivateIps: false`.
 - **rwx mode:** the tools rule is skipped (rwx already denies by absence); the net rule applies, so rwx users must set `net` too (a url-carrying action asks `net.allowDomains.unset` otherwise, in every mode).
 - **`gate.allows()` is `false` for the three unset asks** and unchanged for every other ask rule. So bareagent `filterTools` hides the tool and a directory-grep `canRead` prunes the file; an un-migrated harness sees an empty menu or an empty grep with no error.
 - **An ask is louder than a deny for a consumer WITH a `humanChannel`:** without `net` set every url-carrying action raises an ask, in every mode, and the hold/ask shows the raw rule (e.g. `net.allowDomains.unset`). A channel that answers `{decision:"terminate"}` (bareloop does, on both product gates) turns an unset ask into a TERMINATE: an un-migrated harness ends the run on its first unset action, harder than a deny. Ship the openers in the same change as the dependency bump, never as a follow-up.
@@ -37,15 +37,12 @@ new Gate({
 - **Agent risk map: `docs/wiki/agent-risk-map.md`.** Lists the 10 generic doors an agent acts through. For each risk it names who covers it (bareguard, rwxmap, barebox as reported by barebox, or the harness) and what stays open.
 - **Six allowlist-first lockdown recipes** in the same page, using existing config only: untrusted-input `flags`, browser rwx with `net.allowDomains`, a closed `bash.allow` that reads `cmd`, a closed `net.allowDomains`, `fs` scopes, and MCP tools in the allowlist.
 - **README: new "Agent risk surfaces" section** linking the map. `docs/index.md` regenerated (line counts).
-- No code changes.
-
-### Docs
-
+- No code changes in the risk-map page itself.
 - **Three starter profiles** (read-only, coder, web) in `docs/wiki/agent-risk-map.md`, read from the page and run against a real Gate by `test/risk-map-profiles.test.js`. Plain configs, no new API. Gate examples in `usage-guide.md` and `harness-cookbook.md` now carry the openers the closed defaults need; `test/docs-examples.test.js` runs them.
 
 ### Spec
 
-- **Ruling #86, closed defaults: built** (see Breaking above). Spec: `docs/product/bareguard-prd.md` §9.3, which now records hamr's picks (ask, not deny; `denyPrivateIps` default ON; fs unchanged) and the consumer answers.
+- **Ruling #86, closed defaults** (built, see Breaking above). Spec: `docs/product/bareguard-prd.md` §9.3, which now records hamr's picks (ask, not deny; `denyPrivateIps` default ON; fs unchanged) and the consumer answers.
 
 
 ## [0.39.0] - 2026-11-30
