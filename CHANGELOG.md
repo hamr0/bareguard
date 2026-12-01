@@ -12,6 +12,10 @@ All notable changes to bareguard are documented here. Format: [Keep a Changelog]
 - **README: new "Agent risk surfaces" section** linking the map. `docs/index.md` regenerated (line counts).
 - No code changes.
 
+### Spec (not built)
+
+- **Ruling #86, closed defaults: spec only.** `docs/product/bareguard-prd.md` §9.3 specs that an unset `tools.allowlist`, `bash.allow` and `net.allowDomains` deny (new rules `tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset`), opened by a sole `["*"]` entry, as one future breaking minor. Nothing in `src/` changes yet; today's behaviour is unchanged.
+
 
 ## [0.39.0] - 2026-11-30
 

@@ -400,6 +400,100 @@ ceiling. (bareguard-prd.md:344-350)
 The library no longer offers a "trust shortcut" via allowlist — that was the
 foot-gun. (bareguard-prd.md:352-358)
 
+### 9.3 Closed defaults: unset means deny (ruling #86; SPEC ONLY, not built)
+
+**RULED (hamr, 2026-12-01). Spec only: no `src/` change is made by this commit. Ships as ONE breaking minor (the "next minor"; the version number is not picked and is not written here).** Every fact in this section was probed on a fresh `new Gate({audit:{path:null}})` or read in `src/` on 2026-12-01.
+
+**The rule.** "Nothing inferred: say it or don't; not saying is deny" (already true for `fs`) now holds for every key that decides *what may run or be reached*. Unset, with no explicit opener, is a deny with a rule named `<config.key>.unset`. Opening an area is a choice someone typed.
+
+**Today (probed, empty config, `check()`):**
+
+| Action | Outcome | Rule |
+|---|---|---|
+| `{type:"bash",cmd:"python -c 1"}` | allow | `default` |
+| `{type:"fetch",url:"https://evil.example/x"}` | allow | `default` |
+| `{type:"fetch",url:"http://169.254.169.254/"}` (cloud metadata) | allow | `default` |
+| `{type:"send_email",tool:"send_email"}`, `{type:"mcp:linear.app/delete_comment"}`, `{type:"spawn"}`, `{type:"defer"}`, and even `{}` | allow | `default` |
+| `{type:"custom",args:{url:"https://evil.example/"}}` | allow | `default` |
+| `{type:"read",path:"/etc/passwd"}` | deny | `fs.readScope.unset` |
+| `{type:"write",path:"/tmp/x"}`, `{type:"edit",...}` | deny | `fs.writeScope.unset` |
+
+A budget-only gate (`{budget:{maxCostUsd:5}}`) gave the same table: `fs` denies, everything else allows.
+
+**Area table.**
+
+| Area | Config key | Unset today (probed) | Proposed unset | Explicit opener |
+|---|---|---|---|---|
+| Tool scope (allowlist mode) | `tools.allowlist` | allow, rule `default` | deny, `tools.allowlist.unset` (step 5) | `tools.allowlist: ["*"]`. Works TODAY: probed `{allowlist:["*"]}` allows `send_email` and `llm` with rule `tools.allowlist`. A narrower scope is a normal glob list (`"mcp:linear.app/*"` already matches `mcp:linear.app/list`, not `mcp:other/x`) |
+| Tool scope (rwx mode) | `rwx` | already deny, `rwx.unlisted` (probed: unlisted `fetch`, `llm`, `spawn`, `defer`, `bash` all deny) | unchanged | n/a: rwx is the explicit say. `tools.allowlist.unset` does NOT apply when `rwx` is set |
+| Bash | `bash.allow` | allow (`{type:"bash"}` with no `cmd` also allows) | deny any `bash` action, `bash.allow.unset` (step 3) | `bash.allow: ["*"]` as the ONLY entry (new meaning, see below). Under `rwx`, `bash.allow` is a construct throw already, so `bash.allow.unset` is skipped there and `rwx.bash` governs |
+| Net | `net.allowDomains` | allow any host | deny any action carrying `url`/`args.url`, `net.allowDomains.unset` (step 3, after `net.invalidUrl` and `net.denyPrivateIps`) | `net.allowDomains: ["*"]` as the ONLY entry (new meaning, see below). Applies in rwx mode too (probed: `rwx` + `net.allowDomains:["a.com"]` denies `evil.example` with `net.allowDomains`) |
+| Private hosts | `net.denyPrivateIps` | off: `{net:{}}` allows `http://localhost/`; `true` denies it | see Q1: default ON (closed), `false` opens | `net.denyPrivateIps: false` |
+| fs | `fs.readScope` / `fs.writeScope` | already deny | unchanged | scope roots |
+
+**Why `"*"` as the sole entry, and what each matcher does with `*` today (probed):**
+
+- `tools.allowlist` uses `glob.js` (`*` = any characters including `/`). `["*"]` already means everything. No code change, only docs.
+- `bash.allow` is a literal word-boundary PREFIX list. `["*"]` today allows nothing: probed `{bash:{allow:["*"]}}` denies `ls` (`bash.allow`) and allows only the literal command `*`. A literal `*` prefix is useless, so giving the sole entry `"*"` a meaning breaks no sane config. Meaning: any command; the `bash.allow.shellMeta` check is skipped (it exists only because a prefix cannot bound what follows `;`, and a `*` has no prefix). `bash.denyPatterns`, `content`, `flags`, `bash.classify` and the rest of the floor still run. `"*"` mixed with other entries (`["*","git"]`) is refused at construct (`invalid bareguard config: bash.allow ...`) and denies `bash.allow.invalid` at check, the same pair every config-shape key has.
+- `net.allowDomains` matches `host === d || host.endsWith("." + d)` and has no wildcard syntax. Probed: `["*"]` denies `https://a.com/` (`net.allowDomains`), and so does `["*.com"]`. The `*.domain` grammar from `hostMatcher` (0.38.0) is a separate export and is NOT wired into `net.allowDomains`; wiring it in is out of scope here. Meaning for the sole entry `"*"`: any host. Mixed with others, same refusal as bash (`net.allowDomains.invalid`).
+- Why not a new boolean (`net.allowAny: true`)? One more key to learn, and it can coexist with a list. A sole `"*"` entry is one value in the key the operator already has to think about, and `["*"]` is already the tools opener.
+
+**Out of scope, on purpose (not permissions):**
+
+- `budget`, `limits.maxTurns/maxToolRounds/maxChildren/maxDepth`, `defer.ratePerMinute`, `spawn.ratePerMinute`: caps. "Unset = no cap" is a statement about quantity, not about what may happen; `limits.maxChildren` caps `spawn`, which is itself a tool the allowlist now governs. A deny-by-default cap would make every adopter pick arbitrary numbers. Revisit only if hamr wants it.
+- `content`, `flags`, `tools.denylist`, `tools.denyArgPatterns`, `bash.denyPatterns`, `bash.classify`, `fs.deny`: deny/ask layers that only narrow. `content` safe defaults are already ON (§11).
+- `secrets` redaction (default ON), `rubric` (opt-in grading), `humanChannel` (unset: an ask denies, already closed; the gate warns).
+
+**Interactions.**
+
+1. Order is unchanged: `bash.allow.unset` and `net.allowDomains.unset` fire at step 3, BEFORE the tools check at step 5. An unset gate given a `bash` action therefore names `bash.allow.unset`, not `tools.allowlist.unset`, even when `bash` is also missing from the allowlist. Asks at step 4 (`content.askPatterns`, `flags`, `bash.classify`) still run before step 5, so on an unset gate a human may be asked about an action that step 5 then denies; no change from today's allowlist-miss behaviour.
+2. rwx vs allowlist: mutually exclusive (construct throw, unchanged). Closing `tools.allowlist` does not add a third state: no `rwx` and no `tools.allowlist` is the new deny; either one set is a say.
+3. `gate.allows()` (used by bareagent `filterTools`) runs `_stepEval` and returns `outcome !== "deny"`. Probed on an empty gate: `allows({type:"anything"})` is `true` today. After this change it is `false` for every tool name, so `filterTools` hands the model an empty menu until `tools.allowlist` is written. `allows("bash")` also drops `bash` when `bash.allow` is unset, and a bare `fetch` with no `url` is governed by the allowlist only (net checks need a url).
+4. `llm`: `gate.record({type:"llm"}, {costUsd,tokens})` does NOT run the step evaluation (probed: records fine on a budget gate). Budget accounting is unaffected. Only code that calls `gate.check({type:"llm"})` (probed today: allow `default`) would need `"llm"` in the allowlist.
+5. Cold-start / budget-only users: a gate used only for budget and limits, with tools run through `gate.check`, denies every tool afterwards. That is the intended "force thinking". What they write: `tools: { allowlist: ["*"] }`, and `bash: { allow: ["*"] }` / `net: { allowDomains: ["*"] }` only if they run those.
+6. Safe defaults: `content.denyPatterns` (`rm -rf /`, `DROP TABLE`, `--force`) run at step 2, before any of this; opening `bash.allow` with `"*"` does not turn them off.
+7. `rwx.askUnheld`/`askOn` are unchanged. `net` is NOT part of rwx, so rwx users who run a url-carrying action need `net.allowDomains` set (a list or `["*"]`).
+
+**Rule names (released names never change; all new ones are additions).** New: `tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset`. Existing and untouched: `tools.allowlist.exclusive` (set, miss), `tools.allowlist.invalid`, `bash.allow` (set, miss; also `[]`), `bash.allow.invalid`, `bash.allow.shellMeta`, `net.allowDomains` (set, miss; also `[]`), `net.allowDomains.invalid`, `net.invalidUrl`, `net.denyPrivateIps`, `fs.<scope>.unset`. They follow the law: bad CONFIG gives `<key>.invalid`; unset gives `<key>.unset`, mirroring `fs.readScope.unset`. `["*"]` mixed with other entries reuses `.invalid`. No name collides with a name in src or README.
+
+**Consumers (read-only grep, 2026-12-01; the consumer confirms).**
+
+| Consumer | Gate configs found | Closed already | Would start denying | Keys to add |
+|---|---|---|---|---|
+| bareloop (`feat/one-schedule-list`) | `src/planrun.js:2548`: `fs`, `tools.denyArgPatterns`, `tools.allowlist` ONLY on MCP-granting steps, `budget`, `limits`, `audit`, `secrets`, `humanChannel`. `src/authorscout.js:322`: `fs` (read-only), `limits`, `audit`, `secrets`, `humanChannel`. No `bash`, `net`, `rwx` | `fs` | Every non-MCP step: `read/write/edit` and the `ctx_stash/ctx_remember/ctx_forget` types (its `toolAction` comment says "default-allow through the gate"). authorscout: `read` | `tools.allowlist` on EVERY step (the granted verb types, as `mcpAllowlist` builds for MCP steps); authorscout `["read"]`. UNKNOWN: whether any bridge/MCP tool carries `args.url` (it would then need `net.allowDomains`); the poc and battery scripts under `poc/`, `scripts/` build their own Gates and were not inspected |
+| fwdloop (`one-owner-words`) | none found in `src/`: `src/primitives.js` takes a `gate` parameter and `src/diary.js` only names bareloop's `new Gate`; `poc/m13/f116/f116.mjs` builds one | UNKNOWN | UNKNOWN: depends on the Gate its runner (bareloop) hands it | UNKNOWN. Confirm who constructs the production Gate and with what |
+| multis (`main`) | `src/governance/gate.js` `buildGateConfig`: `bash.allow` (only when `governance.commands` exists), `fs` (only when `governance.paths` exists), `secrets`, `content`, optional `flags`, `budget`, `limits.maxToolRounds`, `audit`, `humanChannel` | `fs` (when paths set) | Every tool not `bash`/`read`/`write` (no `tools.allowlist`); `bash` when `governance.commands` is absent; any url-carrying action (no `net`) | `tools.allowlist` built from its tool table (it already maps names with `TOOL_TYPE`); `bash.allow` always present or `["*"]`; `net.allowDomains` for its fetch/browse tools. UNKNOWN: which multis tools carry `url` |
+| barebox (`m17`) | `src/policy.js:185` `gateFor`: `rwx`, `budget.sharedFile`, `content` emptied, `flags`, `humanChannel`. `src/proxy.js:210` audit-only `sbxGate` (never `check()`ed) | tools and bash by rwx; `fs` n/a | EVERY action: its actions are `{type:"net", tool, url, ...}` (`proxy.js:598`, `:1039`), so step 3 denies them `net.allowDomains.unset` before rwx runs | `net: { allowDomains: ["*"] }` (host choice stays in its own matcher and rwx rows). If Q1 lands, `denyPrivateIps` default ON could deny its local-LLM/loopback hosts: UNKNOWN, barebox to confirm. The audit-only gate needs nothing |
+| litectx (`main`) | no Gate in `src/`; `src/writegate.js` is duck-typed, calls `.check` on a `memory.write` action; `poc/write-gate-emitter-poc.mjs` builds one (not inspected) | n/a | the host's Gate: `memory.write` needs allowing | host adds `"memory.write"` to `tools.allowlist`. UNKNOWN: whether any host builds a Gate for litectx besides the poc |
+| bareagent (`main`) | `src/bareguard-adapter.js` builds none: `wireGate` takes the caller's Gate; JSDoc example (line ~148) is `budget`+`limits`+`audit` only. `bin/cli.js:171` builds `new Gate({...cfg.gate})` from the USER's config. `examples/with-bareguard.mjs:44`: `budget`, `limits`, `fs`, `bash.allow`, `audit` | `fs` | JSDoc example and any `cfg.gate` without a tools scope: `filterTools` empties the menu, `policy` denies. The with-bareguard example: every non-shell tool (and shell tools via `tools.allowlist.unset`) | adapter sets `action.tool = toolName`, so `tools.allowlist` lists tool NAMES (`shell_read`, ...) or `["*"]`; the example gains one `tools.allowlist` line and the JSDoc example too; `cli.js` docs mention it |
+
+**Shipping.** One breaking minor (pre-1.0, deliberate). CHANGELOG gets a "Breaking" entry that lists the three new rules, the sole-`"*"` openers, the `["*", ...]` construct refusal, the `filterTools` empty-menu effect and, if Q1 lands, `denyPrivateIps`. Migration snippet for the CHANGELOG:
+
+```js
+// before (0.x): budget-only gate, everything else silently allowed
+new Gate({ budget: { maxCostUsd: 5 } });
+
+// after: say what is open
+new Gate({
+  budget: { maxCostUsd: 5 },
+  tools:  { allowlist: ["*"] },      // or a real list: ["read", "write", "mcp:linear.app/*"]
+  bash:   { allow: ["*"] },          // only if the agent runs commands; or ["git", "ls"]
+  net:    { allowDomains: ["*"] },   // only if the agent fetches; or ["api.example.com"]
+});
+```
+
+Docs to change when built: this section, §9.1 (step 6 default is no longer reached for a tools or url action) and §9.2 (the "Unset: no effect; flow continues to step 6" bullet), README rules table and the `primitives.json` JSDoc of `bashCheck`, `netCheck`, `toolsAllowlistCheck` (`primitives.json` entry text will change), `docs/wiki/agent-risk-map.md` recipes, `bareguard.context.md`. Tests: one "empty gate denies" table, per area a `*` opener green, mixed-`*` construct throw, rwx + `net` and `allows()` cases, and the `check()`-of-`{}` case.
+
+**SemVer surface (when it ships):** the three `*.unset` rule names, the sole-`"*"` meaning for `bash.allow` and `net.allowDomains`, the `.invalid` refusal of a mixed `"*"`, and the unset-denies default of the three keys.
+
+**Open questions.**
+
+1. (hamr) `net.denyPrivateIps` default ON? Closed in spirit (loopback and metadata are the classic SSRF targets) and a deny, so it narrows. Cost: a user who lists `localhost` in `allowDomains` now also needs `denyPrivateIps:false` (the private check runs before the allowlist). Recommendation: yes, in this same minor, or the sole-`"*"` opener on net is a wide-open SSRF door. Can be struck without changing the rest.
+2. (hamr) Is the sole-`"*"` opener right for `bash.allow` and `net.allowDomains`, or do you want a distinct typed word (e.g. `bash.allow: "any"`)? A non-array would have to stay `.invalid`, which argues for `["*"]`.
+3. (hamr) `{}` (an action with no `type`) allows today (`default`). After this it denies via `tools.allowlist.unset`; with `["*"]` open it would still allow. Should an action with no `type` and no `tool` deny `tools.invalidTool` always? (Not specified by this ruling; separate.)
+4. (hamr) Cap keys left out on purpose (above). Confirm.
+5. (consumers) Each row marked UNKNOWN above. bareloop: does any bridge tool carry `url`? barebox: loopback hosts under Q1? multis: which tools carry `url`? fwdloop: who builds its Gate? bareagent: wording of the CLI docs.
+
 ## 10. Public API
 
 ```js
