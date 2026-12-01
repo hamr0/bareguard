@@ -20,6 +20,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
+import { openAreas } from "./_helpers.js";
 
 test("config: a non-array in any array-shaped key throws at construct time", () => {
   const cases = [
@@ -46,7 +47,7 @@ test("config: a non-array in any array-shaped key throws at construct time", () 
     ["content.denyPatterns", { content: { denyPatterns: "" } }],
   ];
   for (const [key, cfg] of cases) {
-    assert.throws(() => new Gate(cfg), new RegExp(key.replace(".", "\\.")),
+    assert.throws(() => new Gate(openAreas(cfg)), new RegExp(key.replace(".", "\\.")),
       `${key}: a non-array must throw at construct time`);
   }
 });
@@ -73,15 +74,15 @@ test("config: legal shapes still construct — the check must not over-reject", 
     }],
   ];
   for (const [label, cfg] of legal) {
-    assert.doesNotThrow(() => new Gate(cfg), `${label} must construct`);
+    assert.doesNotThrow(() => new Gate(openAreas(cfg)), `${label} must construct`);
   }
 });
 
 test("config: the safe-default deny floor cannot be silently replaced by a non-array", () => {
   // the fail-open this closes: `rm -rf /` was ALLOWED under content.denyPatterns:{}
-  assert.throws(() => new Gate({ content: { denyPatterns: {} } }), /content\.denyPatterns/);
+  assert.throws(() => new Gate(openAreas({ content: { denyPatterns: {} } })), /content\.denyPatterns/);
   // and the correct opt-out is still available and still works
-  const optOut = new Gate({ content: { denyPatterns: [], askPatterns: [] } });
+  const optOut = new Gate(openAreas({ content: { denyPatterns: [], askPatterns: [] } }));
   assert.ok(optOut);
 });
 
@@ -89,7 +90,7 @@ test("config: the runtime deny still guards post-construction mutation", async (
   // `Gate` holds `this.cfg = config` by reference, so the constructor check
   // alone is not sufficient — a caller can mutate the config afterwards.
   const cfg = { tools: { allowlist: ["search"] } };
-  const gate = new Gate(cfg);
+  const gate = new Gate(openAreas(cfg));
   assert.equal((await gate.check({ type: "wireMoney" })).rule, "tools.allowlist.exclusive");
 
   cfg.tools.allowlist = "search"; // mutate to a non-array behind the gate's back
@@ -109,25 +110,25 @@ test("config: tools.denyArgPatterns is a MAP of arrays — its nested values are
   // exactly these through, and that mutation survived the first version of this
   // test — the same gap already found once on the flat key list.
   for (const bad of [/rm -rf/, "rm -rf", 42, {}, true, new Set([/x/]), "", 0, false, NaN]) {
-    assert.throws(() => new Gate({ tools: { denyArgPatterns: { bash: bad } } }),
+    assert.throws(() => new Gate(openAreas({ tools: { denyArgPatterns: { bash: bad } } })),
       /tools\.denyArgPatterns\.bash/,
       `denyArgPatterns.bash = ${String(bad)} must throw at construct time`);
   }
   // the map itself must be a plain object
-  assert.throws(() => new Gate({ tools: { denyArgPatterns: [/x/] } }), /tools\.denyArgPatterns/);
-  assert.throws(() => new Gate({ tools: { denyArgPatterns: "x" } }), /tools\.denyArgPatterns/);
+  assert.throws(() => new Gate(openAreas({ tools: { denyArgPatterns: [/x/] } })), /tools\.denyArgPatterns/);
+  assert.throws(() => new Gate(openAreas({ tools: { denyArgPatterns: "x" } })), /tools\.denyArgPatterns/);
 
   // legal shapes still construct
-  assert.doesNotThrow(() => new Gate({ tools: { denyArgPatterns: {} } }));
-  assert.doesNotThrow(() => new Gate({ tools: { denyArgPatterns: { bash: [/rm/], fetch: [] } } }));
-  assert.doesNotThrow(() => new Gate({ tools: { denyArgPatterns: { bash: null } } }));
+  assert.doesNotThrow(() => new Gate(openAreas({ tools: { denyArgPatterns: {} } })));
+  assert.doesNotThrow(() => new Gate(openAreas({ tools: { denyArgPatterns: { bash: [/rm/], fetch: [] } } })));
+  assert.doesNotThrow(() => new Gate(openAreas({ tools: { denyArgPatterns: { bash: null } } })));
 });
 
 test("config: a denyArgPatterns value mutated to a non-array denies, it does not throw", async () => {
   // same defence-in-depth as tools.allowlist.invalid: cfg is held by reference.
   // A deny rule the gate cannot evaluate must fail CLOSED, not vanish.
   const cfg = { tools: { denyArgPatterns: { bash: [/never-matches/] } } };
-  const gate = new Gate(cfg);
+  const gate = new Gate(openAreas(cfg));
   assert.equal((await gate.check({ type: "bash", cmd: "ls" })).outcome, "allow");
 
   cfg.tools.denyArgPatterns.bash = /rm -rf/; // the forgotten-wrapper mistake
@@ -143,7 +144,7 @@ test("config: a caller-supplied key is bounded before it reaches the error messa
   // 2,000,000-char key produced a 2,000,077-char message.
   const huge = "k".repeat(2_000_000);
   assert.throws(
-    () => new Gate({ tools: { denyArgPatterns: { [huge]: /x/ } } }),
+    () => new Gate(openAreas({ tools: { denyArgPatterns: { [huge]: /x/ } } })),
     (err) => {
       assert.ok(err.message.length < 300,
         `error message is ${err.message.length} chars; the key must be clipped`);
@@ -151,6 +152,6 @@ test("config: a caller-supplied key is bounded before it reaches the error messa
       return true;
     });
   // a normal key is still named in full, so the message stays actionable
-  assert.throws(() => new Gate({ tools: { denyArgPatterns: { bash: /x/ } } }),
+  assert.throws(() => new Gate(openAreas({ tools: { denyArgPatterns: { bash: /x/ } } })),
     /tools\.denyArgPatterns\.bash must be an array/);
 });

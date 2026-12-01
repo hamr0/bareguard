@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths, makeHumanChannel, REAL_SLASH_TMP, REAL_ETC, REAL_HOME_ROOT } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, makeHumanChannel, REAL_SLASH_TMP, REAL_ETC, REAL_HOME_ROOT, openAreas } from "./_helpers.js";
 
 test("simulated agent loop — mixed allow/ask/deny/halt with humanChannel", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
@@ -17,7 +17,7 @@ test("simulated agent loop — mixed allow/ask/deny/halt with humanChannel", asy
     { decision: "topup",  newCap: 10.00, reason: "extend run" },  // halt → topup
   ]);
 
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: auditPath },
     budget: { maxCostUsd: 0.20, sharedFile: budgetPath },
     bash:   { allow: ["git", "ls"] },
@@ -25,7 +25,7 @@ test("simulated agent loop — mixed allow/ask/deny/halt with humanChannel", asy
     tools:  { allowlist: ["bash", "read", "write", "fetch"] },
     secrets:{ envVars: ["FAKE_TOKEN"] },
     humanChannel: channel,
-  });
+  }));
   await gate.init();
 
   process.env.FAKE_TOKEN = "sk-thisIsAFakeTestSecretValueXY";
@@ -83,10 +83,10 @@ test("simulated agent loop — mixed allow/ask/deny/halt with humanChannel", asy
 test("gate.run executes allowed actions and returns structured error on deny", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit: { path: auditPath },
     tools: { denylist: ["bad"] },
-  });
+  }));
   await gate.init();
 
   // allowed
@@ -105,10 +105,10 @@ test("gate.run executes allowed actions and returns structured error on deny", a
 test("gate.allows is pure (no audit, no budget delta)", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit: { path: auditPath },
     tools: { allowlist: ["bash", "fetch"] },
-  });
+  }));
   await gate.init();
 
   const { promises: fsp } = await import("node:fs");
@@ -128,10 +128,10 @@ test("gate.allows is pure (no audit, no budget delta)", async (t) => {
 test("gate.allows accepts a string (shorthand for { type: name })", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit: { path: auditPath },
     tools: { allowlist: ["bash", "mcp:linear.app/*"] },
-  });
+  }));
   await gate.init();
   // string form: full action with type-only constructed internally
   assert.equal(await gate.allows("bash"), true);
@@ -144,7 +144,7 @@ test("gate.allows accepts a string (shorthand for { type: name })", async (t) =>
 test("audit truncation tags line root with _truncated: true", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({ audit: { path: auditPath } });
+  const gate = new Gate(openAreas({ audit: { path: auditPath } }));
   await gate.init();
   // Action with > 3.5KB args triggers truncation.
   const huge = "x".repeat(5000);
@@ -160,7 +160,7 @@ test("BAREGUARD_ROOT_RUN_ID env var is used as rootRunId (I1)", async (t) => {
   const prev = process.env.BAREGUARD_ROOT_RUN_ID;
   try {
     process.env.BAREGUARD_ROOT_RUN_ID = runId;
-    const gate = new Gate({}); // no explicit rootRunId
+    const gate = new Gate(openAreas({})); // no explicit rootRunId
     assert.equal(gate.rootRunId, runId, "rootRunId must come from BAREGUARD_ROOT_RUN_ID");
   } finally {
     if (prev === undefined) delete process.env.BAREGUARD_ROOT_RUN_ID;
@@ -171,7 +171,7 @@ test("BAREGUARD_ROOT_RUN_ID env var is used as rootRunId (I1)", async (t) => {
 test("audit truncation bounds large action.cmd (not just args) (I3)", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({ audit: { path: auditPath } });
+  const gate = new Gate(openAreas({ audit: { path: auditPath } }));
   await gate.init();
   const hugecmd = "x".repeat(5000);
   await gate.record({ type: "bash", cmd: hugecmd }, {});
@@ -188,10 +188,10 @@ test("fs.deny uses path-segment matching, not substring (m2)", async (t) => {
   // CHANGED (0.19.0): fs is now deny-by-default, so a `readScope` covering
   // both paths is required for d3 to reach "allow" — under the old baseline
   // an unset readScope had "no opinion" and allowed by default.
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit: { path: auditPath },
     fs:    { deny: [REAL_ETC], readScope: [REAL_ETC, REAL_HOME_ROOT] },
-  });
+  }));
   await gate.init();
 
   const d1 = await gate.check({ type: "read", path: REAL_ETC + "/passwd" });
@@ -207,7 +207,7 @@ test("fs.deny uses path-segment matching, not substring (m2)", async (t) => {
 test("missing humanChannel emits a one-time WARN and denies + halts", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({ audit: { path: auditPath } /* no humanChannel */ });
+  const gate = new Gate(openAreas({ audit: { path: auditPath } /* no humanChannel */ }));
   await gate.init();
   // Capture stderr to assert the warning fires once.
   const origWrite = process.stderr.write.bind(process.stderr);

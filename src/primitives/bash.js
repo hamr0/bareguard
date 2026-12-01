@@ -24,10 +24,11 @@ const SHELL_META = /[;&|<>$`()\n\r]/;
  * @param {object} [action.args] nested-shape args
  * @param {object} [cfg] bash config
  * @param {RegExp[]} [cfg.denyPatterns] patterns that deny the command
- * @param {string[]} [cfg.allow] allowed command prefixes (prefix-only; shell metacharacters force deny)
- * @returns {{outcome:string,severity:string,rule:string,reason:string}|null} deny decision, or null if allowed/not applicable
+ * @param {string[]} [cfg.allow] allowed command prefixes (prefix-only; shell metacharacters force deny). Unset (`undefined`/`null`) asks with rule `bash.allow.unset` (a deny when no humanChannel is wired). A SOLE `["*"]` opens bash on purpose: any command, the shell-metacharacter check skipped (`denyPatterns`, `content`, `flags`, `bash.classify` still run). `"*"` mixed with other entries denies `bash.allow.invalid`.
+ * @param {{rwx?:boolean}} [opts] `rwx: true` skips the unset ask (rwx mode governs bash through `rwx.bash`)
+ * @returns {{outcome:string,severity:string,rule:string,reason:string}|null} deny/ask decision, or null if allowed/not applicable
  */
-export function bashCheck(action, cfg = {}) {
+export function bashCheck(action, cfg = {}, opts = {}) {
   if (action.type !== "bash") return null;
   const rawCmd = action.cmd ?? action.args?.cmd ?? action.args?.command;
   // A present-but-non-string command is type confusion: `RegExp.test` would
@@ -58,9 +59,21 @@ export function bashCheck(action, cfg = {}) {
     }
   }
 
-  if (cfg.allow !== undefined && cfg.allow !== null) {
+  if (cfg.allow === undefined || cfg.allow === null) {
+    if (opts?.rwx) return null;
+    return { outcome: "askHuman", severity: "action", rule: "bash.allow.unset", reason: "bash.allow is not set; say what may run (bash.allow: [\"git\", ...] or [\"*\"] to open bash)" };
+  }
+  {
     if (!Array.isArray(cfg.allow)) {
       return { outcome: "deny", severity: "action", rule: "bash.allow.invalid", reason: `bash.allow is not an array (type ${typeof cfg.allow})` };
+    }
+    // A SOLE "*" is the explicit opener: any command, no prefix to bound, so no
+    // shell-meta check either. Mixed with other entries it is a config error.
+    if (cfg.allow.includes("*")) {
+      if (cfg.allow.length !== 1) {
+        return { outcome: "deny", severity: "action", rule: "bash.allow.invalid", reason: 'bash.allow "*" must be the only entry' };
+      }
+      return null;
     }
     const meta = cmd.match(SHELL_META);
     if (meta) {

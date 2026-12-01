@@ -581,6 +581,13 @@ function assertArrayShapedConfig(config) {
     // command) — see `findBlankStringIndex`'s doc comment for why this isn't
     // folded into the shared element-type table and doesn't apply to any
     // other array-shaped key.
+    if ((section === "bash" && key === "allow") || (section === "net" && key === "allowDomains")) {
+      if (v.includes("*") && v.length !== 1) {
+        throw new Error(
+          `invalid bareguard config: ${section}.${key} "*" must be the only entry (it opens the area on purpose), got ${JSON.stringify(v)}`,
+        );
+      }
+    }
     if (section === "bash" && key === "allow") {
       const blankIdx = findBlankStringIndex(v);
       if (blankIdx !== -1) {
@@ -590,6 +597,13 @@ function assertArrayShapedConfig(config) {
       }
     }
   }
+}
+
+// Ruling #86: the three "area not said" asks. Frozen rule names (SemVer surface).
+const UNSET_RULES = Object.freeze(["tools.allowlist.unset", "bash.allow.unset", "net.allowDomains.unset"]);
+/** @param {{outcome?:string,rule?:string}|null|undefined} d @returns {boolean} */
+function isUnsetAsk(d) {
+  return !!d && d.outcome === "askHuman" && UNSET_RULES.includes(/** @type {string} */ (d.rule));
 }
 
 export class Gate {
@@ -861,12 +875,23 @@ export class Gate {
     const d2f = flagsDenyCheck(action, this.cfg.flags);
     if (d2f) return d2f;
 
-    // 3. per-action-type deny primitives → deny
-    let d3 = bashCheck(action, this.cfg.bash)
-          ?? fsCheck(action,   this.cfg.fs)
-          ?? netCheck(action,  this.cfg.net)
-          ?? this.limits.spawnCheck(action)
-          ?? toolsDenyArgsCheck(action, t);
+    // 3. per-action-type deny primitives → deny. An UNSET-area ask (ruling #86:
+    // bash.allow / net.allowDomains) is held, not returned: a later deny wins.
+    const rwxMode = this.cfg.rwx != null;
+    let d3 = null, pending = null;
+    for (const run of [
+      () => bashCheck(action, this.cfg.bash, { rwx: rwxMode }),
+      () => fsCheck(action, this.cfg.fs),
+      () => netCheck(action, this.cfg.net),
+      () => this.limits.spawnCheck(action),
+      () => toolsDenyArgsCheck(action, t),
+    ]) {
+      const r = run();
+      if (!r) continue;
+      if (isUnsetAsk(r)) { pending ??= r; continue; }
+      d3 = r;
+      break;
+    }
     if (!d3 && action.type === "defer") {
       d3 = await deferRateCheck(action, this.cfg.defer, this._rateCtx());
     }
@@ -874,6 +899,15 @@ export class Gate {
       d3 = await spawnRateCheck(action, this.cfg.spawn, this._rateCtx());
     }
     if (d3) return d3;
+
+    // An unset area (or an unset tools.allowlist) raises its ask BEFORE the
+    // step-4 asks, so an approved content/flags/classify ask can never skip it.
+    // Step 5 is evaluated first: its deny (allowlist miss, rwx unlisted) wins.
+    if (pending || (!rwxMode && (t?.allowlist === undefined || t?.allowlist === null))) {
+      const d5 = this._step5(action, raceSnapshot);
+      if (d5 && d5.outcome === "deny") return d5;
+      return pending ?? d5 ?? { outcome: "allow", severity: "action", rule: "default", reason: null };
+    }
 
     // 4. bash.classify → tiered askHuman. Runs BEFORE content.askPatterns so a
     // bash command carries its severity tier (classification + tier) on the
@@ -893,26 +927,28 @@ export class Gate {
 
     // 5. rwx mode (§23.5) OR tools.allowlist enforcement — mutually exclusive
     // (construct-time throw enforces exactly one), same eval-order slot.
+    const d5 = this._step5(action, raceSnapshot);
+    if (d5) return d5;
+
+    // 6. default → allow
+    return { outcome: "allow", severity: "action", rule: "default", reason: null };
+  }
+
+  // Step 5 body: rwx mode OR tools.allowlist. Returns a decision or null.
+  _step5(action, raceSnapshot) {
     if (this.cfg.rwx != null) {
       // §23.21 decision 5: overwrite the race snapshot HERE, synchronously,
       // in the exact same tick `rwxCheck` reads the map — no await between
       // this line and the read. This is what the ask decision below is
-      // actually computed from; a snapshot taken any earlier (even one
-      // statement earlier, if something above it had awaited) or any later
-      // could disagree with what `rwxCheck` itself just saw.
+      // actually computed from; a snapshot taken any earlier or later could
+      // disagree with what `rwxCheck` itself just saw.
       if (raceSnapshot) {
         raceSnapshot.gen = this._addGeneration;
         raceSnapshot.entry = rwxToolsEntrySnapshot(this.cfg.rwx, action);
       }
-      const d5 = rwxCheck(action, this.cfg.rwx);
-      if (d5) return d5;
-    } else {
-      const d5 = toolsAllowlistCheck(action, t);
-      if (d5) return d5;
+      return rwxCheck(action, this.cfg.rwx);
     }
-
-    // 6. default → allow
-    return { outcome: "allow", severity: "action", rule: "default", reason: null };
+    return toolsAllowlistCheck(action, this.cfg.tools, { rwx: false });
   }
 
   _rateCtx() {
@@ -940,7 +976,7 @@ export class Gate {
    * Pure query: would this action be allowed? No audit, budget delta, or humanChannel call.
    * @param {import("./types.js").Action|string} actionOrName a full action
    *   object, or a tool-name string (shorthand for `{ type: name }`)
-   * @returns {Promise<boolean>} true unless a deny decision (or halt) applies
+   * @returns {Promise<boolean>} true unless a deny decision (or halt) applies. An ask is treated as allowed (released behaviour) EXCEPT the three unset-area asks (`tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset`), for which it is `false`: nobody said that area is open, so `filterTools` hides the tool and a directory-grep `canRead` prunes the file
    */
   async allows(actionOrName) {
     if (!this._initialized) await this.init();
@@ -948,7 +984,10 @@ export class Gate {
     const halt = this._haltCheck();
     if (halt) return false;
     const decision = await this._stepEval(action);
-    return decision.outcome !== "deny";
+    // An ask counts as allowed (released behaviour) EXCEPT the three unset-area
+    // asks (ruling #86): nobody has said this area is open, so filterTools must
+    // hide the tool and a directory-grep canRead must prune, not read.
+    return decision.outcome !== "deny" && !isUnsetAsk(decision);
   }
 
   // Main eval entry. Returns terminal { outcome, severity, rule, reason } —

@@ -14,7 +14,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { Gate } from "../src/index.js";
 import { fsCheck } from "../src/primitives/fs.js";
-import { makeTmpDir, cleanup } from "./_helpers.js";
+import { makeTmpDir, cleanup, openAreas } from "./_helpers.js";
 
 let X, RUN, OUT, OUTSIDE, skipReason = "";
 
@@ -37,23 +37,23 @@ test.after(async () => { await cleanup(X); });
 
 test("repro 1: writeScope root that is a symlink THROWS (was: write via link allowed = escape)", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.throws(() => new Gate({ fs: { readScope: [RUN], writeScope: [OUT] } }), /fs\.writeScope\[0\].*symlink/);
+  assert.throws(() => new Gate(openAreas({ fs: { readScope: [RUN], writeScope: [OUT] } })), /fs\.writeScope\[0\].*symlink/);
 });
 
 test("repro 2: readScope root that is a symlink THROWS (was: read via link allowed = escape)", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.throws(() => new Gate({ fs: { readScope: [OUT] } }), /fs\.readScope\[0\].*symlink/);
+  assert.throws(() => new Gate(openAreas({ fs: { readScope: [OUT] } })), /fs\.readScope\[0\].*symlink/);
 });
 
 test("construct error tells the operator to list the real path (and names it)", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.throws(() => new Gate({ fs: { readScope: [OUT] } }),
+  assert.throws(() => new Gate(openAreas({ fs: { readScope: [OUT] } })),
     (e) => /real \(resolved\) path/.test(e.message) && e.message.includes(OUTSIDE.replaceAll("\\", "/")));
 });
 
 test("repro 3/4: same file, any spelling, same answer — listing the REAL path scopes the real file", async (t) => {
   if (skipReason) return t.skip(skipReason);
-  const g = new Gate({ audit: { path: null }, fs: { readScope: [RUN], writeScope: [OUTSIDE] } });
+  const g = new Gate(openAreas({ audit: { path: null }, fs: { readScope: [RUN], writeScope: [OUTSIDE] } }));
   await g.init();
   // named directly: in scope
   assert.equal((await g.check({ type: "write", path: path.join(OUTSIDE, "secret.txt"), content: "x" })).outcome, "allow");
@@ -70,21 +70,21 @@ test("dangling-symlink root THROWS", async (t) => {
   if (skipReason) return t.skip(skipReason);
   const dangling = path.join(X, "dangling-root");
   await fsp.symlink(path.join(X, "does-not-exist"), dangling, "dir");
-  assert.throws(() => new Gate({ fs: { readScope: [dangling] } }), /fs\.readScope\[0\].*symlink/);
+  assert.throws(() => new Gate(openAreas({ fs: { readScope: [dangling] } })), /fs\.readScope\[0\].*symlink/);
 });
 
 test("symlink in a MIDDLE component of the root THROWS (even if the root itself does not exist)", async (t) => {
   if (skipReason) return t.skip(skipReason);
   await fsp.mkdir(path.join(OUTSIDE, "sub"), { recursive: true });
-  assert.throws(() => new Gate({ fs: { writeScope: [path.join(OUT, "sub")] } }), /fs\.writeScope\[0\].*symlink/);
-  assert.throws(() => new Gate({ fs: { writeScope: [path.join(OUT, "not-created-yet")] } }), /fs\.writeScope\[0\].*symlink/);
+  assert.throws(() => new Gate(openAreas({ fs: { writeScope: [path.join(OUT, "sub")] } })), /fs\.writeScope\[0\].*symlink/);
+  assert.throws(() => new Gate(openAreas({ fs: { writeScope: [path.join(OUT, "not-created-yet")] } })), /fs\.writeScope\[0\].*symlink/);
 });
 
 test("root swapped to a symlink AFTER construction denies fs.<scope>.symlinkRoot at check time", async (t) => {
   if (skipReason) return t.skip(skipReason);
   const swap = path.join(X, "swap-root");
   await fsp.mkdir(swap, { recursive: true });
-  const rg = new Gate({ audit: { path: null }, fs: { readScope: [swap], writeScope: [swap] } });
+  const rg = new Gate(openAreas({ audit: { path: null }, fs: { readScope: [swap], writeScope: [swap] } }));
   await rg.init();
   const rd = { type: "read", path: path.join(swap, "secret.txt") };
   const wr = { type: "write", path: path.join(swap, "secret.txt"), content: "x" };
@@ -110,7 +110,7 @@ test("a symlinked root that does NOT lexically match still fails closed (it coul
   await fsp.mkdir(s1, { recursive: true });
   await fsp.mkdir(s2, { recursive: true });
   await fsp.symlink(OUTSIDE, path.join(s1, "l"), "dir");
-  const g = new Gate({ audit: { path: null }, fs: { readScope: [s1, s2] } });
+  const g = new Gate(openAreas({ audit: { path: null }, fs: { readScope: [s1, s2] } }));
   await g.init();
   await fsp.rm(s2, { recursive: true });
   await fsp.symlink(OUTSIDE, s2, "dir");
@@ -131,7 +131,7 @@ test("direct fsCheck() (no Gate) also fails closed at runtime with the same rule
 test("plain real-dir root still allows in-scope paths (and denies out-of-scope)", async () => {
   const real = path.join(X, "plain");
   await fsp.mkdir(real, { recursive: true });
-  const g = new Gate({ audit: { path: null }, fs: { readScope: [real], writeScope: [real] } });
+  const g = new Gate(openAreas({ audit: { path: null }, fs: { readScope: [real], writeScope: [real] } }));
   await g.init();
   assert.equal((await g.check({ type: "read", path: path.join(real, "a.txt") })).outcome, "allow");
   assert.equal((await g.check({ type: "write", path: path.join(real, "new", "b.txt"), content: "x" })).outcome, "allow");
@@ -140,14 +140,14 @@ test("plain real-dir root still allows in-scope paths (and denies out-of-scope)"
 });
 
 test("a scope root that does not exist at all (no symlink) is still accepted, unchanged", async () => {
-  const g = new Gate({ audit: { path: null }, fs: { writeScope: [path.join(X, "not", "yet", "created")] } });
+  const g = new Gate(openAreas({ audit: { path: null }, fs: { writeScope: [path.join(X, "not", "yet", "created")] } }));
   await g.init();
   assert.equal((await g.check({ type: "write", path: path.join(X, "not", "yet", "created", "f.txt"), content: "x" })).outcome, "allow");
 });
 
 test("fs.deny roots are NOT restricted: a symlinked deny root only narrows, still constructs", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.doesNotThrow(() => new Gate({ fs: { deny: [OUT], readScope: [RUN] } }));
+  assert.doesNotThrow(() => new Gate(openAreas({ fs: { deny: [OUT], readScope: [RUN] } })));
 });
 
 test("a root's ANCESTOR swapped to a symlink AFTER construction denies .symlinkRoot", async (t) => {
@@ -158,7 +158,7 @@ test("a root's ANCESTOR swapped to a symlink AFTER construction denies .symlinkR
     const elsewhere = path.join(base, "elsewhere");
     await fsp.mkdir(path.join(run, "out"), { recursive: true });
     await fsp.mkdir(path.join(elsewhere, "out"), { recursive: true });
-    const g = new Gate({ audit: { path: null }, fs: { readScope: [run], writeScope: [path.join(run, "out")] } });
+    const g = new Gate(openAreas({ audit: { path: null }, fs: { readScope: [run], writeScope: [path.join(run, "out")] } }));
     await g.init();
     const wr = { type: "write", path: path.join(run, "out", "f.txt"), content: "x" };
     const rd = { type: "read", path: path.join(run, "out", "f.txt") };
@@ -183,7 +183,7 @@ test("a root's ANCESTOR swapped to a symlink AFTER construction denies .symlinkR
 // component, even where symlink creation is unsupported.
 
 test("real (non-symlink) scope root constructs and an in-scope write allows [no symlink needed]", async () => {
-  const g = new Gate({ audit: { path: null }, fs: { readScope: [RUN], writeScope: [RUN] } });
+  const g = new Gate(openAreas({ audit: { path: null }, fs: { readScope: [RUN], writeScope: [RUN] } }));
   await g.init();
   assert.equal((await g.check({ type: "write", path: path.join(RUN, "f.txt"), content: "x" })).outcome, "allow");
   assert.equal((await g.check({ type: "read", path: path.join(RUN, "f.txt") })).outcome, "allow");
@@ -191,7 +191,7 @@ test("real (non-symlink) scope root constructs and an in-scope write allows [no 
 
 test("nonexistent root under the real tmp dir constructs; fsCheck allows [no symlink needed]", () => {
   const root = path.join(X, "not-created-yet", "deeper");
-  const g = new Gate({ audit: { path: null }, fs: { writeScope: [root] } });
+  const g = new Gate(openAreas({ audit: { path: null }, fs: { writeScope: [root] } }));
   assert.ok(g);
   const cfg = { writeScope: [root] };
   assert.equal(fsCheck({ type: "write", path: path.join(root, "f.txt"), content: "x" }, cfg), null);

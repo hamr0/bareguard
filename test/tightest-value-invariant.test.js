@@ -24,7 +24,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
-import { REAL_ETC } from "./_helpers.js";
+import { REAL_ETC, openAreas } from "./_helpers.js";
 
 // A biting cap RAISES a halt event through humanChannel; whatever the human then
 // answers becomes the final rule. So the proof that the cap fired is the EVENT,
@@ -44,7 +44,7 @@ test("allow-scopes: an empty scope permits nothing (never falls through to defau
     ["bash.allow",       { bash: { allow: [] } },       { type: "bash", cmd: "ls" }],
   ];
   for (const [key, cfg, action] of cases) {
-    const d = await new Gate(cfg).check(action);
+    const d = await new Gate(openAreas(cfg)).check(action);
     assert.equal(d.outcome, "deny", `${key}: [] must deny, got ${d.outcome} (rule ${d.rule})`);
   }
 
@@ -59,7 +59,7 @@ test("allow-scopes: an empty scope permits nothing (never falls through to defau
     ["bash.allow",       { bash: { allow: ["ls"] } },                    { type: "bash", cmd: "ls" }],
   ];
   for (const [key, cfg, action] of populated) {
-    const d = await new Gate(cfg).check(action);
+    const d = await new Gate(openAreas(cfg)).check(action);
     assert.equal(d.outcome, "allow",
       `${key}: control must ALLOW under a populated scope, got ${d.outcome} (rule ${d.rule}) — ` +
       `if this denies, the empty-scope assertion above is passing for the wrong reason`);
@@ -73,7 +73,7 @@ test("deny-lists: an empty list forbids nothing — same as absent, which is cor
     ["fs.deny",              { fs: { deny: [] } }],
   ];
   for (const [key, cfg] of cases) {
-    const d = await new Gate(cfg).check({ type: "harmless" });
+    const d = await new Gate(openAreas(cfg)).check({ type: "harmless" });
     assert.equal(d.outcome, "allow", `${key}: [] must not deny, got ${d.outcome}`);
   }
 });
@@ -88,7 +88,7 @@ test("numeric caps: a cap of 0 is a real cap, not 'no cap'", async () => {
   ];
   for (const [key, cfg] of cases) {
     const seen = [];
-    await new Gate({ ...cfg, humanChannel: recordingChannel(seen) }).check({ type: "anything" });
+    await new Gate(openAreas({ ...cfg, humanChannel: recordingChannel(seen) })).check({ type: "anything" });
     assert.equal(seen.length, 1, `${key}: a cap of 0 must raise exactly one event, saw ${seen.length}`);
     assert.match(seen[0].rule ?? "", /^(budget|limits)\./,
       `${key}: the event must name the cap's own rule, got ${seen[0].rule}`);
@@ -97,7 +97,7 @@ test("numeric caps: a cap of 0 is a real cap, not 'no cap'", async () => {
   // control: with no caps configured, nothing is raised at all — this is what
   // makes the assertions above able to fail rather than firing on everything.
   const none = [];
-  const ctrl = await new Gate({ humanChannel: recordingChannel(none) }).check({ type: "anything" });
+  const ctrl = await new Gate(openAreas({ humanChannel: recordingChannel(none) })).check({ type: "anything" });
   assert.equal(ctrl.outcome, "allow", "an absent cap must remain unconfigured");
   assert.equal(none.length, 0, "an absent cap must raise no event");
 });
@@ -107,7 +107,7 @@ test("tools.allowlist is monotone: narrowing the scope never widens the permitte
   const chain = [UNIVERSE, ["search", "read", "fetch"], ["search"], []];
 
   const permitted = async (allowlist) => {
-    const gate = new Gate({ tools: { allowlist } });
+    const gate = new Gate(openAreas({ tools: { allowlist } }));
     const out = [];
     for (const type of UNIVERSE) {
       if ((await gate.check({ type })).outcome === "allow") out.push(type);
@@ -134,21 +134,21 @@ test("content: `[]` is the documented opt-out and is LOOSER than absent — the 
   const action = { type: "bash", cmd: "echo DROP TABLE users" };
 
   // absent: the shipped safe defaults apply (PRD §11)
-  const dflt = await new Gate({}).check(action);
+  const dflt = await new Gate(openAreas({})).check(action);
   assert.equal(dflt.outcome, "deny");
   assert.equal(dflt.rule, "content.denyPatterns");
 
   // `[]` REPLACES the defaults rather than being read as "not configured":
   // `cfg.denyPatterns ?? SAFE_DEFAULT_DENY_PATTERNS` keeps an empty array,
   // so the deny floor is gone and step 4's ask defaults catch it instead.
-  const noDeny = await new Gate({ content: { denyPatterns: [] } }).check(action);
+  const noDeny = await new Gate(openAreas({ content: { denyPatterns: [] } })).check(action);
   assert.notEqual(noDeny.rule, "content.denyPatterns", "[] must replace, not be ignored");
 
   // both emptied = the documented pure-allow override. Deliberate, not a fail-open:
   // the operator wrote "no patterns" and got exactly that.
-  const pureAllow = await new Gate({ content: { denyPatterns: [], askPatterns: [] } }).check(action);
+  const pureAllow = await new Gate(openAreas({ content: { denyPatterns: [], askPatterns: [] } })).check(action);
   assert.equal(pureAllow.outcome, "allow");
-  assert.equal(pureAllow.rule, "default");
+  assert.equal(pureAllow.rule, "tools.allowlist");
 });
 
 test("additive-extend defaults: `[]` extends by nothing and cannot disable a shipped default", async () => {
@@ -190,7 +190,7 @@ test("tools.allowlist: a present-but-unusable value is denied, never waved throu
   // stays — it is defence-in-depth, not dead code.
   for (const bad of ["", 0, false, NaN, "search", {}, new Set(["wireMoney"]), 42]) {
     const cfg = { tools: { allowlist: ["nothing"] } };
-    const gate = new Gate(cfg);
+    const gate = new Gate(openAreas(cfg));
     cfg.tools.allowlist = bad;
     const d = await gate.check({ type: "wireMoney" });
     assert.equal(d.outcome, "deny",
@@ -198,16 +198,17 @@ test("tools.allowlist: a present-but-unusable value is denied, never waved throu
     assert.equal(d.rule, "tools.allowlist.invalid");
   }
 
-  // absent and null remain "scope not configured" — the ONE loose reading kept,
-  // and both still construct (the constructor skips them, it does not reject)
+  // absent and null are "scope not said" and both still construct. Ruling #86:
+  // unset is no longer an allow, it asks (a deny with no humanChannel wired).
   for (const absent of [undefined, null]) {
-    const d = await new Gate({ tools: { allowlist: absent } }).check({ type: "wireMoney" });
-    assert.equal(d.outcome, "allow", `allowlist: ${absent} must stay unconfigured`);
+    const d = await new Gate({ audit: { path: null }, tools: { allowlist: absent } }).check({ type: "wireMoney" });
+    assert.equal(d.outcome, "deny", `allowlist: ${absent} is unset, not open`);
+    assert.equal(d.rule, "tools.allowlist.unset");
   }
 
   // and a real allowlist is untouched — the guard must not over-block
-  assert.equal((await new Gate({ tools: { allowlist: ["wireMoney"] } }).check({ type: "wireMoney" })).outcome, "allow");
-  assert.equal((await new Gate({ tools: { allowlist: ["*"] } }).check({ type: "wireMoney" })).outcome, "allow");
-  assert.equal((await new Gate({ tools: { allowlist: ["zzz"] } }).check({ type: "wireMoney" })).rule, "tools.allowlist.exclusive");
-  assert.equal((await new Gate({ tools: { allowlist: [] } }).check({ type: "wireMoney" })).rule, "tools.allowlist.exclusive");
+  assert.equal((await new Gate(openAreas({ tools: { allowlist: ["wireMoney"] } })).check({ type: "wireMoney" })).outcome, "allow");
+  assert.equal((await new Gate(openAreas({ tools: { allowlist: ["*"] } })).check({ type: "wireMoney" })).outcome, "allow");
+  assert.equal((await new Gate(openAreas({ tools: { allowlist: ["zzz"] } })).check({ type: "wireMoney" })).rule, "tools.allowlist.exclusive");
+  assert.equal((await new Gate(openAreas({ tools: { allowlist: [] } })).check({ type: "wireMoney" })).rule, "tools.allowlist.exclusive");
 });

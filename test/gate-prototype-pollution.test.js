@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
 
-import { REAL_SLASH_TMP } from "./_helpers.js";
+import { REAL_SLASH_TMP, openAreas } from "./_helpers.js";
 // ---------------------------------------------------------------------------
 // Prototype-pollution hardening (grounded by a /security pass, 2026-06-14).
 //
@@ -33,14 +33,14 @@ async function withPollution(keys, fn) {
 test("pollution: a type-less action is NOT granted via inherited type (deny→allow blocked)", async () => {
   // The grant case: Object.prototype.type='bash' on an action with no own type.
   // Without the fix this returns allow/tools.allowlist — a privilege escalation.
-  const gate = new Gate(CFG()); await gate.init();
+  const gate = new Gate(openAreas(CFG())); await gate.init();
   const d = await withPollution({ type: "bash" }, () => gate.check({ args: {} }));
   assert.equal(d.outcome, "deny");
   assert.equal(d.rule, "tools.allowlist.exclusive");
 });
 
 test("pollution: an inherited cmd/path/url cannot inject a denied action (flat + nested)", async () => {
-  const gate = new Gate(CFG()); await gate.init();
+  const gate = new Gate(openAreas(CFG())); await gate.init();
   // baseline (no own field, or — for "read", which now denies outright with
   // no path at all, PRD deny-by-default — an own IN-SCOPE path) for each is
   // allow via the allowlist; the inherited/polluted values must not change
@@ -59,14 +59,14 @@ test("pollution: an inherited cmd/path/url cannot inject a denied action (flat +
 });
 
 test("pollution: an inherited flags field cannot fire a flag", async () => {
-  const gate = new Gate(CFG()); await gate.init();
+  const gate = new Gate(openAreas(CFG())); await gate.init();
   const d = await withPollution({ provenance: "web" }, () => gate.check({ type: "memory.write", text: "x" }));
   assert.equal(d.outcome, "allow"); // no spurious ask from inherited provenance
   assert.equal(d.rule, "tools.allowlist");
 });
 
 test("pollution: run() executes the SAME normalized action it evaluated (no TOCTOU)", async () => {
-  const gate = new Gate(CFG()); await gate.init();
+  const gate = new Gate(openAreas(CFG())); await gate.init();
   // bash is allowlisted and the action has no own cmd; with Object.prototype.cmd
   // = "rm -rf /tmp" polluted, the gate must decide AND hand the executor an action
   // whose cmd is NOT the inherited one — they must agree.
@@ -78,7 +78,7 @@ test("pollution: run() executes the SAME normalized action it evaluated (no TOCT
 });
 
 test("pollution: normal own-field actions are unaffected (no over-correction)", async () => {
-  const gate = new Gate(CFG()); await gate.init();
+  const gate = new Gate(openAreas(CFG())); await gate.init();
   // Real own fields decide exactly as before, polluted or not.
   const d1 = await gate.check({ type: "bash", cmd: "rm -rf /tmp" });
   assert.equal(d1.rule, "bash.denyPatterns"); // own cmd still screened

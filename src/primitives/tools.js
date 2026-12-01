@@ -125,10 +125,11 @@ export function toolsDenyArgsCheck(action, cfg = {}) {
  * @param {object} [cfg] tools config
  * @param {string[]} [cfg.allowlist] glob patterns of allowed tool types. `[]` is a
  *   scope of nothing (denies all); a non-array denies with `tools.allowlist.invalid`.
- *   Only `undefined`/`null` leave scope unconfigured.
- * @returns {{outcome:string,severity:string,rule:string,reason:(string|null)}|null} allow/deny decision, or null if no allowlist configured
+ *   Unset (`undefined`/`null`) asks with rule `tools.allowlist.unset` (a deny when no humanChannel is wired); `["*"]` opens every tool.
+ * @param {{rwx?:boolean}} [opts] `rwx: true` returns null when unset (rwx mode is deny-by-absence on its own)
+ * @returns {{outcome:string,severity:string,rule:string,reason:(string|null)}|null} allow/deny/ask decision, or null (unset in rwx mode)
  */
-export function toolsAllowlistCheck(action, cfg = {}) {
+export function toolsAllowlistCheck(action, cfg = {}, opts = {}) {
   const list = cfg.allowlist;
   // An ABSENT allowlist means "scope not configured" (no opinion). Anything
   // present is a configured scope and must produce a decision:
@@ -138,7 +139,12 @@ export function toolsAllowlistCheck(action, cfg = {}) {
   //     in fs.invalidPath / net.invalidUrl / bash.invalidCmd. Testing truthiness
   //     instead let `""`/`0`/`false`/`NaN` read as absent (a config-templating
   //     bug fails OPEN) and let a truthy non-array throw out of the gate.
-  if (list === undefined || list === null) return null;
+  if (list === undefined || list === null) {
+    if (opts?.rwx) return null;
+    const id0 = resolveIdentity(action);
+    if (!id0.ok) return id0.decision;
+    return { outcome: "askHuman", severity: "action", rule: "tools.allowlist.unset", reason: `tools.allowlist is not set; say which tools may run (tools.allowlist: ["read", ...] or ["*"] to open all)` };
+  }
   if (!Array.isArray(list)) {
     return {
       outcome: "deny", severity: "action", rule: "tools.allowlist.invalid",

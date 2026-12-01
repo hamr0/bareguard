@@ -44,6 +44,7 @@ test("humanChannelTimeoutMs fires and exits cleanly when humanChannel never reso
     import { Gate } from ${JSON.stringify(gateModuleUrl)};
     const gate = new Gate({
       audit: { path: null },
+      tools: { allowlist: ["*"] }, net: { allowDomains: ["*"], denyPrivateIps: false },
       humanChannelTimeoutMs: 20,
       humanChannel: async () => new Promise(() => {}),
     });
@@ -65,6 +66,7 @@ test("a settled humanChannel does not keep the process alive until humanChannelT
     import { Gate } from ${JSON.stringify(gateModuleUrl)};
     const gate = new Gate({
       audit: { path: null },
+      tools: { allowlist: ["*"] }, net: { allowDomains: ["*"], denyPrivateIps: false },
       humanChannelTimeoutMs: 30000,
       humanChannel: async () => ({ decision: "allow", reason: "fast" }),
     });

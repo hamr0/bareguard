@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, openAreas } from "./_helpers.js";
 
 function makeClock(start = Date.parse("2026-05-01T00:00:00Z")) {
   let now = start;
@@ -18,7 +18,7 @@ test("defer-rate: default cap 15 — 16th defer denies", async (t) => {
   const { auditPath } = uniquePaths(dir);
   const clock = makeClock();
 
-  const gate = new Gate({ audit: { path: auditPath }, _clock: clock });
+  const gate = new Gate(openAreas({ audit: { path: auditPath }, _clock: clock }));
   await gate.init();
 
   for (let i = 0; i < 15; i++) {
@@ -39,11 +39,11 @@ test("defer-rate: configured cap is honored", async (t) => {
   const { auditPath } = uniquePaths(dir);
   const clock = makeClock();
 
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: auditPath },
     defer:  { ratePerMinute: 3 },
     _clock: clock,
-  });
+  }));
   await gate.init();
 
   for (let i = 0; i < 3; i++) {
@@ -62,11 +62,11 @@ test("defer-rate: window slide — emit cap, wait 61s, next emit allows", async 
   const { auditPath } = uniquePaths(dir);
   const clock = makeClock();
 
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: auditPath },
     defer:  { ratePerMinute: 5 },
     _clock: clock,
-  });
+  }));
   await gate.init();
 
   for (let i = 0; i < 5; i++) {
@@ -91,11 +91,11 @@ test("defer-rate: spawn actions don't count toward defer cap", async (t) => {
   const { auditPath } = uniquePaths(dir);
   const clock = makeClock();
 
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: auditPath },
     defer:  { ratePerMinute: 2 },
     _clock: clock,
-  });
+  }));
   await gate.init();
 
   // 5 spawns first — should NOT touch the defer counter
@@ -123,11 +123,11 @@ test("defer-rate: two-phase — fired action is a separate gate.check, doesn't c
   const { auditPath } = uniquePaths(dir);
   const clock = makeClock();
 
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: auditPath },
     defer:  { ratePerMinute: 3 },
     _clock: clock,
-  });
+  }));
   await gate.init();
 
   // Emit 3 defers — at cap.
@@ -155,11 +155,11 @@ test("defer-rate: post-cap deny records don't extend the ban window (I4)", async
   const { auditPath } = uniquePaths(dir);
   const clock = makeClock();
 
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit: { path: auditPath },
     defer: { ratePerMinute: 1 },
     _clock: clock,
-  });
+  }));
   await gate.init();
 
   // t=0: one allow (at cap)
@@ -185,11 +185,11 @@ test("defer-rate: fileless mode enforces the cap from in-memory entries (no fail
   // mode; defer-rate must count from them. Previously `entries` was not forwarded,
   // so the count was always 0 and the cap silently never fired (fail-open).
   const clock = makeClock();
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: null }, // fileless / in-memory
     defer:  { ratePerMinute: 3 },
     _clock: clock,
-  });
+  }));
   await gate.init();
 
   for (let i = 0; i < 3; i++) {
@@ -208,11 +208,11 @@ test("defer-rate: cap of Infinity disables the guard", async (t) => {
   const { auditPath } = uniquePaths(dir);
   const clock = makeClock();
 
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: auditPath },
     defer:  { ratePerMinute: Infinity },
     _clock: clock,
-  });
+  }));
   await gate.init();
 
   for (let i = 0; i < 100; i++) {

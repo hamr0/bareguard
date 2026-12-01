@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Gate, createRubric, rubricSha } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths, makeHumanChannel } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, makeHumanChannel, openAreas } from "./_helpers.js";
 
 // ---------------------------------------------------------------------------
 // Module 2: the rubric wired into the Gate (docs/product/rubric-prd.md §6, §7, §9, §12).
@@ -28,7 +28,7 @@ const advance = (r, cp, extra = {}) => ({ type: "done", checkpoint: cp, outputSh
 async function mk(t, cfg = {}) {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath, runId } = uniquePaths(dir);
-  const gate = new Gate({ audit: { path: auditPath }, rubric: rubricCfg(), runId, ...cfg });
+  const gate = new Gate(openAreas({ audit: { path: auditPath }, rubric: rubricCfg(), runId, ...cfg }));
   await gate.init();
   return { gate, auditPath, dir, runId };
 }
@@ -38,22 +38,22 @@ const lines = (p) => fs.readFileSync(p, "utf8").split("\n").filter(Boolean).map(
 
 test("construct: a tampered / unsigned / mis-shaped rubric config throws", () => {
   const good = rubricCfg();
-  assert.throws(() => new Gate({ rubric: { ...good, sha256: "0".repeat(64) } }), /tampered|does not match/);
-  assert.throws(() => new Gate({ rubric: { spec: SPEC, advanceOn: ["done"] } }), /sha256/);
-  assert.throws(() => new Gate({ rubric: { ...good, spec: { ...SPEC, goal: "other" } } }), /tampered|does not match/);
-  assert.throws(() => new Gate({ rubric: "nope" }), /rubric must be a plain object/);
-  assert.throws(() => new Gate({ rubric: [] }), /rubric must be a plain object/);
-  assert.throws(() => new Gate({ rubric: { ...good, advanceOn: undefined } }), /advanceOn/);
-  assert.throws(() => new Gate({ rubric: { ...good, advanceOn: [] } }), /advanceOn/);
-  assert.throws(() => new Gate({ rubric: { ...good, advanceOn: [1] } }), /advanceOn/);
-  assert.throws(() => new Gate({ rubric: { ...good, advanceOn: [] } }), /advanceOn must be an action type or tool name string/, "the message says a tool name is accepted too");
-  assert.throws(() => new Gate({ rubric: { ...good, advanceOn: [] } }), /tool/);
-  assert.throws(() => new Gate({ rubric: { ...good, extra: 1 } }), /not a recognised key/);
-  assert.throws(() => new Gate({ rubric: { ...good, spec: { ...SPEC, onExhausted: "ask" } , sha256: rubricSha({ ...SPEC, onExhausted: "ask" }) } }), /ask/);
+  assert.throws(() => new Gate(openAreas({ rubric: { ...good, sha256: "0".repeat(64) } })), /tampered|does not match/);
+  assert.throws(() => new Gate(openAreas({ rubric: { spec: SPEC, advanceOn: ["done"] } })), /sha256/);
+  assert.throws(() => new Gate(openAreas({ rubric: { ...good, spec: { ...SPEC, goal: "other" } } })), /tampered|does not match/);
+  assert.throws(() => new Gate(openAreas({ rubric: "nope" })), /rubric must be a plain object/);
+  assert.throws(() => new Gate(openAreas({ rubric: [] })), /rubric must be a plain object/);
+  assert.throws(() => new Gate(openAreas({ rubric: { ...good, advanceOn: undefined } })), /advanceOn/);
+  assert.throws(() => new Gate(openAreas({ rubric: { ...good, advanceOn: [] } })), /advanceOn/);
+  assert.throws(() => new Gate(openAreas({ rubric: { ...good, advanceOn: [1] } })), /advanceOn/);
+  assert.throws(() => new Gate(openAreas({ rubric: { ...good, advanceOn: [] } })), /advanceOn must be an action type or tool name string/, "the message says a tool name is accepted too");
+  assert.throws(() => new Gate(openAreas({ rubric: { ...good, advanceOn: [] } })), /tool/);
+  assert.throws(() => new Gate(openAreas({ rubric: { ...good, extra: 1 } })), /not a recognised key/);
+  assert.throws(() => new Gate(openAreas({ rubric: { ...good, spec: { ...SPEC, onExhausted: "ask" } , sha256: rubricSha({ ...SPEC, onExhausted: "ask" }) } })), /ask/);
   // maxReds / onExhausted are the SIGNED spec's, never gate keys
-  assert.throws(() => new Gate({ rubric: good, maxReds: 3 }), /maxReds is not a gate key/);
-  assert.throws(() => new Gate({ rubric: good, onExhausted: "fail" }), /onExhausted is not a gate key/);
-  assert.doesNotThrow(() => new Gate({ rubric: { ...good, advanceOn: "done" } }));
+  assert.throws(() => new Gate(openAreas({ rubric: good, maxReds: 3 })), /maxReds is not a gate key/);
+  assert.throws(() => new Gate(openAreas({ rubric: good, onExhausted: "fail" })), /onExhausted is not a gate key/);
+  assert.doesNotThrow(() => new Gate(openAreas({ rubric: { ...good, advanceOn: "done" } })));
 });
 
 test("accept: only valid on a requiresHuman checkpoint, live|later, and is part of the signature", () => {
@@ -79,7 +79,7 @@ test("gate.checkStep mints, returns the StepResult, and there is no way to hand 
   assert.equal(forged.verdict, "red");
   await assert.rejects(() => gate.checkStep("resume", BAD, { priorBaselines: {} }), /priorBaselines is the gate's/);
   await assert.rejects(() => gate.checkStep("nope", BAD), /unknown checkpoint/);
-  await assert.rejects(() => new Gate({}).checkStep("resume", BAD), /no rubric configured/);
+  await assert.rejects(() => new Gate(openAreas({})).checkStep("resume", BAD), /no rubric configured/);
 });
 
 // --- Law 9 ---------------------------------------------------------------------
@@ -138,13 +138,14 @@ test("advanceOn: an invalid tool is never an advance match and never crashes; to
   const { gate } = await mk(t);
   for (const bad of [42, "", {}, [], true]) {
     const x = await gate.check({ type: "x", tool: bad });
-    assert.equal(x.outcome, "allow", `rubric alone does not treat tool ${JSON.stringify(bad)} as an advance`);
+    // the (opened) allowlist denies a bad tool first; the point here is that the RUBRIC never claims it
+    assert.equal(x.rule, "tools.invalidTool", `tool ${JSON.stringify(bad)} is not an advance, the floor denies it`);
   }
   // type still matches with a bad tool: examined (unminted checkpoint here)
   const y = await gate.check({ type: "done", tool: 42, checkpoint: "resume" });
   assert.equal(y.outcome, "deny");
   // with a tools primitive configured the floor denies it first
-  const g2 = new Gate({ rubric: rubricCfg(), tools: { allowlist: ["x", "done"] } });
+  const g2 = new Gate(openAreas({ rubric: rubricCfg(), tools: { allowlist: ["x", "done"] } }));
   await g2.init();
   const z = await g2.check({ type: "x", tool: 42 });
   assert.equal(z.outcome, "deny"); assert.equal(z.rule, "tools.invalidTool");
@@ -186,7 +187,7 @@ test("output-mismatch: a different sha, a missing sha, and a NULL (unbound) verd
   assert.equal((await gate.check(advance(g, "resume"))).outcome, "allow");
   // an object output with no outputBytes has outputSha null: unbound, can never match
   const spec2 = { schema: 1, goal: "g", checkpoints: { o: { gating: true, checks: [{ id: "n", rule: "nonEmpty", field: "a" }] } } };
-  const gate2 = new Gate({ audit: { path: null }, rubric: rubricCfg(spec2) });
+  const gate2 = new Gate(openAreas({ audit: { path: null }, rubric: rubricCfg(spec2) }));
   const r = await gate2.checkStep("o", { a: "x" });
   assert.equal(r.verdict, "green");
   assert.equal(r.outputSha, null);
@@ -303,7 +304,7 @@ test("recordAccept is refused (throws + audit line) on a live checkpoint, a non-
   assert.equal(lines(auditPath).filter((l) => l.phase === "rubric_accept").length, 0);
   // none of the refusals unlocked the advance
   assert.equal((await gate.check(advance(green, "parked"))).rule, "rubric.needs-accept");
-  await assert.rejects(() => new Gate({}).recordAccept({}), /no rubric/);
+  await assert.rejects(() => new Gate(openAreas({})).recordAccept({}), /no rubric/);
 });
 
 // --- drainGaps ----------------------------------------------------------------------
@@ -332,7 +333,7 @@ test("drainGaps: clears on read; worker view only (no rule text, no stopped faul
   assert.equal(again[0].measured, 5);
   await gate.checkStep("a", "ok");
   assert.deepEqual(gate.drainGaps(), [], "a green mint leaves no stale gap");
-  assert.deepEqual(new Gate({}).drainGaps(), []);
+  assert.deepEqual(new Gate(openAreas({})).drainGaps(), []);
 });
 
 // --- audit ---------------------------------------------------------------------------
@@ -434,7 +435,7 @@ test("maxReds absent = no cap; set = rubric.exhausted at the count (stopped does
 test("a re-sign (new rubricSha) resets the red count; an ACCEPT at that requiresHuman checkpoint resets it; nothing else does", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath, runId } = uniquePaths(dir);
-  const mkG = async (spec, extra = {}) => { const g = new Gate({ audit: { path: auditPath }, runId, rubric: rubricCfg(spec), ...extra }); await g.init(); return g; };
+  const mkG = async (spec, extra = {}) => { const g = new Gate(openAreas({ audit: { path: auditPath }, runId, rubric: rubricCfg(spec), ...extra })); await g.init(); return g; };
   const specA = { ...SPEC, maxReds: 2 };
   const a = await mkG(specA);
   await a.checkStep("resume", BAD); await a.checkStep("resume", BAD);
@@ -466,7 +467,7 @@ test("no rubric config: gate behaviour is unchanged (decisions, audit lines, met
   const run = async (extra) => {
     const p = uniquePaths(dir);
     const ch = makeHumanChannel([{ decision: "allow" }]);
-    const g = new Gate({ ...base, audit: { path: p.auditPath }, runId: "fixed", rootRunId: "fixed", humanChannel: ch, _clock: () => 0, ...extra });
+    const g = new Gate(openAreas({ ...base, audit: { path: p.auditPath }, runId: "fixed", rootRunId: "fixed", humanChannel: ch, _clock: () => 0, ...extra }));
     await g.init();
     const out = [];
     for (const a of [{ type: "bad" }, { type: "bash", args: { command: "ls" } }, { type: "x", provenance: "web" }, { type: "done", checkpoint: "resume", outputSha: "q" }]) out.push(await g.check(a));
@@ -512,6 +513,6 @@ test("construct: a rubric spec with a NUL in a check id or checkpoint name throw
   const badId = { schema: 1, goal: "g", checkpoints: { seeded: { gating: true, checks: [{ id: "n\0x", ...seed }] } } };
   const badCp = { schema: 1, goal: "g", checkpoints: { "se\0eded": { gating: true, checks: [{ id: "n", ...seed }] } } };
   for (const spec of [badId, badCp]) {
-    assert.throws(() => new Gate({ rubric: rubricCfg(spec) }), /NUL/);
+    assert.throws(() => new Gate(openAreas({ rubric: rubricCfg(spec) })), /NUL/);
   }
 });

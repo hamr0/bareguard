@@ -6,12 +6,12 @@ import assert from "node:assert/strict";
 import { promises as fsp } from "node:fs";
 import { Gate } from "../src/index.js";
 import { Budget } from "../src/primitives/budget.js";
-import { makeTmpDir, cleanup, uniquePaths, makeHumanChannel } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, makeHumanChannel, openAreas } from "./_helpers.js";
 
 const warnLines = (entries) => entries.filter(e => e.phase === "budget_warn");
 
 test("generic resource cap halts a decomposition (the OQ3 wall)", async () => {
-  const gate = new Gate({ audit: { path: null }, budget: { resources: { writes: 2 } } });
+  const gate = new Gate(openAreas({ audit: { path: null }, budget: { resources: { writes: 2 } } }));
   await gate.init();
   // Two small writes commit; the third is denied by the cumulative resource cap —
   // a count-based decomposition (1+1+1) can't walk past it (cf. E3 for money).
@@ -25,7 +25,7 @@ test("generic resource cap halts a decomposition (the OQ3 wall)", async () => {
 });
 
 test("an unconfigured resource is a no-op (only capped dimensions halt)", async () => {
-  const gate = new Gate({ audit: { path: null }, budget: { resources: { writes: 2 } } });
+  const gate = new Gate(openAreas({ audit: { path: null }, budget: { resources: { writes: 2 } } }));
   await gate.init();
   for (let i = 0; i < 5; i++) await gate.record({ type: "export" }, { counts: { rows: 1000 } });
   const dec = await gate.check({ type: "export" });
@@ -33,7 +33,7 @@ test("an unconfigured resource is a no-op (only capped dimensions halt)", async 
 });
 
 test("soft tier: a budget_warn fires once at the threshold, edge-triggered, never halts", async () => {
-  const gate = new Gate({ audit: { path: null }, budget: { resources: { writes: 4 }, softRatio: 0.5 } });
+  const gate = new Gate(openAreas({ audit: { path: null }, budget: { resources: { writes: 4 }, softRatio: 0.5 } }));
   await gate.init();
   // threshold = 0.5 * 4 = 2.
   await gate.record({ type: "w" }, { counts: { writes: 1 } }); // 0→1: below
@@ -51,7 +51,7 @@ test("soft tier: a budget_warn fires once at the threshold, edge-triggered, neve
 });
 
 test("at/over cap is a halt, not a warn (no warn in halt territory)", async () => {
-  const gate = new Gate({ audit: { path: null }, budget: { resources: { writes: 2 }, softRatio: 0.8 } });
+  const gate = new Gate(openAreas({ audit: { path: null }, budget: { resources: { writes: 2 }, softRatio: 0.8 } }));
   await gate.init();
   // threshold = 1.6; write 1 (below), write 2 → after=2 >= cap 2 → halt territory, NOT a warn.
   await gate.record({ type: "w" }, { counts: { writes: 1 } });
@@ -60,7 +60,7 @@ test("at/over cap is a halt, not a warn (no warn in halt territory)", async () =
 });
 
 test("softRatio applies to money dimensions too", async () => {
-  const gate = new Gate({ audit: { path: null }, budget: { maxCostUsd: 10, softRatio: 0.8 } });
+  const gate = new Gate(openAreas({ audit: { path: null }, budget: { maxCostUsd: 10, softRatio: 0.8 } }));
   await gate.init();
   await gate.record({ type: "x" }, { costUsd: 8 }); // 0→8, threshold 8, cap 10 → warn
   const warns = warnLines(await gate.audit.readAll());
@@ -76,10 +76,10 @@ test("v1 budget file is read forward-compatibly; money survives; resources accru
     version: 1, cap_usd: 5.0, spent_usd: 1.23, cap_tokens: 100000, spent_tokens: 24500,
     started_at: "t0",
   }));
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit: { path: auditPath },
     budget: { sharedFile: budgetPath, resources: { writes: 2 } },
-  });
+  }));
   await gate.init();
   assert.equal(gate.budget.spentUsd, 1.23, "v1 money total preserved");
   assert.equal(gate.budget.spentTokens, 24500);
@@ -96,7 +96,7 @@ test("v1 budget file is read forward-compatibly; money survives; resources accru
 });
 
 test("raiseCap raises a generic resource cap (direct call)", async () => {
-  const gate = new Gate({ audit: { path: null }, budget: { resources: { writes: 1 } } });
+  const gate = new Gate(openAreas({ audit: { path: null }, budget: { resources: { writes: 1 } } }));
   await gate.init();
   await gate.record({ type: "w" }, { counts: { writes: 1 } });
   assert.equal((await gate.check({ type: "w" })).rule, "budget.resource.writes", "halted at cap 1");
@@ -109,7 +109,7 @@ test("a resource halt routes through humanChannel topup end-to-end (the real ope
   // event, the halt audit-line fields (_haltDimension/_haltSpent/_haltCap for
   // budget.resource.*), and the in-check topup raising the resource cap.
   const channel = makeHumanChannel([{ decision: "topup", newCap: 3, reason: "operator approved more writes" }]);
-  const gate = new Gate({ audit: { path: null }, budget: { resources: { writes: 1 } }, humanChannel: channel });
+  const gate = new Gate(openAreas({ audit: { path: null }, budget: { resources: { writes: 1 } }, humanChannel: channel }));
   await gate.init();
   await gate.record({ type: "w" }, { counts: { writes: 1 } }); // spent 1 == cap 1
   const dec = await gate.check({ type: "w" });
@@ -162,7 +162,7 @@ test("refresh() syncs resource spend from the shared file", async (t) => {
 });
 
 test("counts are monotonic: a negative delta cannot refund the cumulative cap (hardening)", async () => {
-  const gate = new Gate({ audit: { path: null }, budget: { resources: { writes: 2 } } });
+  const gate = new Gate(openAreas({ audit: { path: null }, budget: { resources: { writes: 2 } } }));
   await gate.init();
   await gate.record({ type: "w" }, { counts: { writes: 1 } });
   await gate.record({ type: "w" }, { counts: { writes: -100 } }); // refund attempt — ignored

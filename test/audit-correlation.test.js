@@ -4,12 +4,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
-import { makeHumanChannel } from "./_helpers.js";
+import { makeHumanChannel, openAreas } from "./_helpers.js";
 
 const byPhase = (entries, phase) => entries.filter(e => e.phase === phase);
 
 test("run() stamps the same aid on the gate decision and the record line", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   await gate.run({ type: "t" }, () => ({ costUsd: 0 }));
   const entries = await gate.audit.readAll();
@@ -20,7 +20,7 @@ test("run() stamps the same aid on the gate decision and the record line", async
 });
 
 test("two IDENTICAL actions get distinct aids, each joining its own pair (a2a §12.2)", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   const action = { type: "memory.write", id: "fact:dup", text: "same" };
   await gate.run(action, () => ({ counts: {} }));
@@ -40,7 +40,7 @@ test("two IDENTICAL actions get distinct aids, each joining its own pair (a2a §
 });
 
 test("check() exposes the aid; record({aid}) joins, omitting it does not", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   const action = { type: "t" };
   const decision = await gate.check(action);
@@ -55,11 +55,11 @@ test("check() exposes the aid; record({aid}) joins, omitting it does not", async
 
 test("ask path: the gate and approval lines share the aid (reconstruct request→approval→outcome)", async () => {
   const channel = makeHumanChannel([{ decision: "allow", reason: "ok" }]);
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit: { path: null },
     content: { askPatterns: [/sendEmail/] },
     humanChannel: channel,
-  });
+  }));
   await gate.init();
   const decision = await gate.check({ type: "sendEmail" });
   assert.equal(decision.outcome, "allow");

@@ -70,3 +70,27 @@ export async function measurePair(m1, m2) {
   }
   return { t1, t2 };
 }
+
+// Ruling #86: bareguard's defaults are closed (unset tools.allowlist / bash.allow /
+// net.allowDomains ASK, and a private host denies unless `denyPrivateIps:false`).
+// Tests that exercise something OTHER than those defaults say what is open, via
+// this helper: it fills ONLY the keys the test left unset, in place (the caller's
+// object is returned, so a test that mutates its config after construct still
+// shares the reference). Tests OF the closed defaults construct a bare Gate.
+export function openAreas(cfg = {}) {
+  const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const sect = (k) => {
+    if (cfg[k] === undefined) cfg[k] = {};
+    return isObj(cfg[k]) ? cfg[k] : null;
+  };
+  if (cfg.rwx == null) {
+    const t = sect("tools"); if (t && t.allowlist === undefined) t.allowlist = ["*"];
+    const b = sect("bash");  if (b && b.allow === undefined) b.allow = ["*"];
+  }
+  const n = sect("net");
+  if (n) {
+    if (n.allowDomains === undefined) n.allowDomains = ["*"];
+    if (n.denyPrivateIps === undefined) n.denyPrivateIps = false;
+  }
+  return cfg;
+}

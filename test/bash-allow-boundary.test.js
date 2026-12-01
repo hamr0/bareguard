@@ -28,14 +28,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
 import { bashCheck } from "../src/primitives/bash.js";
-import { makeTmpDir, cleanup, uniquePaths } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, openAreas } from "./_helpers.js";
 
 const NO_CONTENT = { denyPatterns: [], askPatterns: [] };
 
 async function gateWith(t, cfg) {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({ audit: { path: auditPath }, content: NO_CONTENT, ...cfg });
+  const gate = new Gate(openAreas({ audit: { path: auditPath }, content: NO_CONTENT, ...cfg }));
   await gate.init();
   return gate;
 }
@@ -164,20 +164,20 @@ test("bashCheck — direct: a blank element denies even when a later valid prefi
 
 test("new Gate() throws at construct time on an empty-string bash.allow element", () => {
   assert.throws(
-    () => new Gate({ bash: { allow: [""] } }),
+    () => new Gate(openAreas({ bash: { allow: [""] } })),
     /bash\.allow\[0\] must be a non-empty, non-whitespace command prefix/,
   );
 });
 
 test("new Gate() throws at construct time on a whitespace-only bash.allow element", () => {
   assert.throws(
-    () => new Gate({ bash: { allow: ["git", "   "] } }),
+    () => new Gate(openAreas({ bash: { allow: ["git", "   "] } })),
     /bash\.allow\[1\] must be a non-empty, non-whitespace command prefix/,
   );
 });
 
 test("new Gate() still constructs fine with a valid bash.allow (regression)", async () => {
-  const gate = new Gate({ audit: { path: null }, bash: { allow: ["git status"] } });
+  const gate = new Gate(openAreas({ audit: { path: null }, bash: { allow: ["git status"] } }));
   await gate.init();
   const d = await gate.check({ type: "bash", cmd: "git status" });
   assert.equal(d.outcome, "allow");

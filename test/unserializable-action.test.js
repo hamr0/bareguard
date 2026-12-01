@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { Gate, redact } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, openAreas } from "./_helpers.js";
 
 // An action the gate cannot read as text used to CRASH `check()`/`record()`/
 // `run()`/`allows()` — the gate threw instead of deciding, so the deny floor
@@ -36,7 +36,7 @@ function sessionLoopAction(command) {
 
 for (const [name, mk] of Object.entries(SHAPES)) {
   test(`content — an unreadable action (${name}) denies instead of throwing`, async () => {
-    const gate = new Gate({ tools: { allowlist: ["bash"] }, audit: { path: null } });
+    const gate = new Gate(openAreas({ tools: { allowlist: ["bash"] }, audit: { path: null } }));
     await gate.init();
     const dec = await gate.check(mk());
     assert.equal(dec.outcome, "deny");
@@ -48,9 +48,9 @@ test("content — the ask path denies on its own, not only via the deny path", a
   // With `denyPatterns: []` the deny check returns before it ever serializes,
   // so the ask check is the first step that touches the action. Without its own
   // guard the old `String(action)` throw was still reachable here.
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     tools: { allowlist: ["bash"] }, content: { denyPatterns: [] }, audit: { path: null },
-  });
+  }));
   await gate.init();
   const dec = await gate.check(sessionLoopAction("ls"));
   assert.equal(dec.outcome, "deny");
@@ -58,7 +58,7 @@ test("content — the ask path denies on its own, not only via the deny path", a
 });
 
 test("every entry point resolves rather than throwing", async () => {
-  const mkGate = async () => { const g = new Gate({ tools: { allowlist: ["bash"] }, audit: { path: null } }); await g.init(); return g; };
+  const mkGate = async () => { const g = new Gate(openAreas({ tools: { allowlist: ["bash"] }, audit: { path: null } })); await g.init(); return g; };
   await (await mkGate()).check(sessionLoopAction("ls"));
   await (await mkGate()).record(sessionLoopAction("ls"), { costUsd: 0.01 });
   await (await mkGate()).run(sessionLoopAction("ls"), async () => ({ costUsd: 0.01 }));
@@ -72,7 +72,7 @@ test("safeAction — one unreadable field must not blind the floors to the rest"
   // A getter that throws is read by `Object.assign`. Marking just that field
   // (rather than dying, or dropping it) keeps `args.command` visible, so the
   // bash floor still sees what the action actually does.
-  const gate = new Gate({ tools: { allowlist: ["bash"] }, bash: { denyPatterns: [/sudo/] }, audit: { path: null } });
+  const gate = new Gate(openAreas({ tools: { allowlist: ["bash"] }, bash: { denyPatterns: [/sudo/] }, audit: { path: null } }));
   await gate.init();
   const dec = await gate.check({
     type: "bash", args: { command: "sudo rm x" },
@@ -120,7 +120,7 @@ test("audit — an unreadable payload still writes a bounded, parseable line", a
   const dir = await makeTmpDir();
   try {
     const { auditPath } = uniquePaths(dir);
-    const gate = new Gate({ tools: { allowlist: ["bash"] }, audit: { path: auditPath } });
+    const gate = new Gate(openAreas({ tools: { allowlist: ["bash"] }, audit: { path: auditPath } }));
     await gate.init();
     await gate.check(sessionLoopAction("ls"));
     const lines = (await readFile(auditPath, "utf8")).trim().split("\n");
@@ -168,7 +168,7 @@ test("audit — a BigInt payload that is ALSO oversize does not throw at default
   const dir = await makeTmpDir();
   try {
     const { auditPath } = uniquePaths(dir);
-    const gate = new Gate({ tools: { allowlist: ["bash"] }, audit: { path: auditPath } });
+    const gate = new Gate(openAreas({ tools: { allowlist: ["bash"] }, audit: { path: auditPath } }));
     await gate.init();
 
     const fields = forceOversize({
@@ -206,11 +206,11 @@ test("audit — a circular payload that is ALSO oversize does not throw under se
   const dir = await makeTmpDir();
   try {
     const { auditPath } = uniquePaths(dir);
-    const gate = new Gate({
+    const gate = new Gate(openAreas({
       tools: { allowlist: ["bash"] },
       audit: { path: auditPath },
       secrets: { redactKeys: false },
-    });
+    }));
     await gate.init();
 
     const action = { type: "bash", args: { command: "ls" } };
@@ -244,7 +244,7 @@ test("audit — negative control: a circular payload at DEFAULT config never rea
   const dir = await makeTmpDir();
   try {
     const { auditPath } = uniquePaths(dir);
-    const gate = new Gate({ tools: { allowlist: ["bash"] }, audit: { path: auditPath } });
+    const gate = new Gate(openAreas({ tools: { allowlist: ["bash"] }, audit: { path: auditPath } }));
     await gate.init();
 
     const action = { type: "bash", args: { command: "ls" } };
@@ -266,7 +266,7 @@ test("audit — CONTROL: the normal oversize (serializable) path is unaffected b
   const dir = await makeTmpDir();
   try {
     const { auditPath } = uniquePaths(dir);
-    const gate = new Gate({ tools: { allowlist: ["bash"] }, audit: { path: auditPath } });
+    const gate = new Gate(openAreas({ tools: { allowlist: ["bash"] }, audit: { path: auditPath } }));
     await gate.init();
 
     const bigAction = { type: "bash" };
@@ -284,7 +284,7 @@ test("audit — CONTROL: the normal oversize (serializable) path is unaffected b
 });
 
 test("CONTROL — ordinary actions are completely unaffected", async () => {
-  const gate = new Gate({ tools: { allowlist: ["bash"] }, audit: { path: null } });
+  const gate = new Gate(openAreas({ tools: { allowlist: ["bash"] }, audit: { path: null } }));
   await gate.init();
   assert.equal((await gate.check({ type: "bash", args: { command: "git status" } })).outcome, "allow");
   // and a readable dangerous action is still caught by the REAL rule, not by

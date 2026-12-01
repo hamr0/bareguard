@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Gate, createRubric, checkStep, renderGaps, rubricVocabulary, rubricSha } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths, measurePair } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, measurePair, openAreas } from "./_helpers.js";
 
 // carriesAny (RULED #69): an any-of phrase rule on word edges. Cases from fwdloop's POC F98.
 
@@ -269,7 +269,7 @@ test("gate.checkStep: matched is on the result, absent from the audit line and t
     { id: "bad", rule: "carriesAny", field: "body", phrases: ["nopeSIGNED"] },
   ] }, b: { gating: true, requiresHuman: true, checks: [check(["secretword-one"])] } } };
   const asks = [];
-  const g = new Gate({ audit: { path: auditPath }, runId, rubric: { spec, sha256: rubricSha(spec), advanceOn: ["done"] }, humanChannel: async (ev) => { asks.push(JSON.stringify(ev)); return { decision: "allow" }; } });
+  const g = new Gate(openAreas({ audit: { path: auditPath }, runId, rubric: { spec, sha256: rubricSha(spec), advanceOn: ["done"] }, humanChannel: async (ev) => { asks.push(JSON.stringify(ev)); return { decision: "allow" }; } }));
   await g.init();
   const red = await g.checkStep("a", { body: "has secretword-one in it" });
   assert.equal(red.verdict, "red");

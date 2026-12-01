@@ -8,7 +8,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths, makeHumanChannel } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, makeHumanChannel, openAreas } from "./_helpers.js";
 
 // content safe-defaults off so these tests exercise only the primitive under test
 const NO_CONTENT = { denyPatterns: [], askPatterns: [] };
@@ -20,11 +20,11 @@ const NO_CONTENT = { denyPatterns: [], askPatterns: [] };
 test("bash.allow — shell metacharacters are denied (prefix can't bound chaining)", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit: { path: auditPath },
     bash:  { allow: ["git ", "ls "] },
     content: NO_CONTENT,
-  });
+  }));
   await gate.init();
 
   for (const cmd of [
@@ -44,11 +44,11 @@ test("bash.allow — shell metacharacters are denied (prefix can't bound chainin
 test("bash.allow — clean allowlisted commands still pass; off-list still denied", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit: { path: auditPath },
     bash:  { allow: ["git ", "ls "] },
     content: NO_CONTENT,
-  });
+  }));
   await gate.init();
 
   assert.equal((await gate.check({ type: "bash", cmd: "git status" })).outcome, "allow");
@@ -63,7 +63,7 @@ test("bash.allow — clean allowlisted commands still pass; off-list still denie
 test("bash.allow — metachar guard does NOT apply when allow is unset", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({ audit: { path: auditPath }, bash: {}, content: NO_CONTENT });
+  const gate = new Gate(openAreas({ audit: { path: auditPath }, bash: {}, content: NO_CONTENT }));
   await gate.init();
   // No allowlist configured → bash imposes no restriction; metachars are fine.
   assert.equal((await gate.check({ type: "bash", cmd: "git log | head" })).outcome, "allow");
@@ -74,12 +74,12 @@ test("bash.allow — metachar guard does NOT apply when allow is unset", async (
 // ---------------------------------------------------------------------------
 
 test("audit auto-redacts secrets while eval runs on the unredacted action", async (t) => {
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:   { path: null }, // fileless: inspect gate.audit.entries
     secrets: { patterns: [/TOPSECRET/] },
     bash:    { denyPatterns: [/\bdeploy\b/] }, // a DISTINCT trigger in the real command
     content: NO_CONTENT,
-  });
+  }));
   await gate.init();
 
   const decision = await gate.check({ type: "bash", cmd: "deploy TOPSECRET now" });
@@ -97,7 +97,7 @@ test("audit auto-redacts secrets while eval runs on the unredacted action", asyn
 
 test("audit redacts result fields on record; no secrets config = raw (control)", async (t) => {
   // with secrets: result redacted
-  const redacted = new Gate({ audit: { path: null }, secrets: { patterns: [/sk-[A-Za-z0-9]+/] } });
+  const redacted = new Gate(openAreas({ audit: { path: null }, secrets: { patterns: [/sk-[A-Za-z0-9]+/] } }));
   await redacted.init();
   await redacted.record({ type: "llm", model: "x" }, { costUsd: 0.01, tokens: 5, note: "key sk-ABCD1234 leaked" });
   const recLine = redacted.audit.entries.find(e => e.phase === "record");
@@ -105,7 +105,7 @@ test("audit redacts result fields on record; no secrets config = raw (control)",
   assert.equal(recLine.result.costUsd, 0.01, "non-secret numeric fields untouched");
 
   // without secrets: raw passes through (proves the redaction is the secrets config)
-  const plain = new Gate({ audit: { path: null } });
+  const plain = new Gate(openAreas({ audit: { path: null } }));
   await plain.init();
   await plain.record({ type: "llm", model: "x" }, { costUsd: 0.01, tokens: 5, note: "key sk-ABCD1234 leaked" });
   const plainRec = plain.audit.entries.find(e => e.phase === "record");
@@ -119,7 +119,7 @@ test("audit redacts result fields on record; no secrets config = raw (control)",
 test("raiseCap rejects negative and non-finite caps; allows lowering", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({ audit: { path: auditPath }, budget: { maxCostUsd: 5 } });
+  const gate = new Gate(openAreas({ audit: { path: auditPath }, budget: { maxCostUsd: 5 } }));
   await gate.init();
 
   await assert.rejects(() => gate.raiseCap("costUsd", -1), /invalid budget cap/);
@@ -135,11 +135,11 @@ test("topup with a negative newCap denies cleanly (does not throw out of check)"
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath, budgetPath } = uniquePaths(dir);
   const channel = makeHumanChannel([{ decision: "topup", newCap: -10, reason: "oops" }]);
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: auditPath },
     budget: { maxCostUsd: 0.01, sharedFile: budgetPath },
     humanChannel: channel,
-  });
+  }));
   await gate.init();
   await gate.record({ type: "llm" }, { costUsd: 0.02, tokens: 1 }); // push spend over cap → halt
 

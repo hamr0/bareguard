@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, openAreas } from "./_helpers.js";
 
 function makeClock(start = Date.parse("2026-05-01T00:00:00Z")) {
   let now = start;
@@ -20,18 +20,18 @@ test("multi-family: separate audit files = separate rate counters", async (t) =>
   const { auditPath: pathB } = uniquePaths(dir);
   const clock = makeClock();
 
-  const familyA = new Gate({
+  const familyA = new Gate(openAreas({
     audit:  { path: pathA },
     defer:  { ratePerMinute: 5 },
     spawn:  { ratePerMinute: 5 },
     _clock: clock,
-  });
-  const familyB = new Gate({
+  }));
+  const familyB = new Gate(openAreas({
     audit:  { path: pathB },
     defer:  { ratePerMinute: 5 },
     spawn:  { ratePerMinute: 5 },
     _clock: clock,
-  });
+  }));
   await familyA.init();
   await familyB.init();
 
@@ -66,8 +66,8 @@ test("multi-family: spawn rate also independent across families", async (t) => {
   const { auditPath: pathB } = uniquePaths(dir);
   const clock = makeClock();
 
-  const a = new Gate({ audit: { path: pathA }, spawn: { ratePerMinute: 3 }, _clock: clock });
-  const b = new Gate({ audit: { path: pathB }, spawn: { ratePerMinute: 3 }, _clock: clock });
+  const a = new Gate(openAreas({ audit: { path: pathA }, spawn: { ratePerMinute: 3 }, _clock: clock }));
+  const b = new Gate(openAreas({ audit: { path: pathB }, spawn: { ratePerMinute: 3 }, _clock: clock }));
   await a.init();
   await b.init();
 

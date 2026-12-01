@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { Gate, createRubric, checkStep, rubricSha, rubricVocabulary, renderGaps } from "../src/index.js";
 import { describeRule } from "../src/primitives/rubric.js";
 import { parseClaimValue } from "../src/primitives/rubric-locate.js";
-import { makeTmpDir, cleanup, uniquePaths } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, openAreas } from "./_helpers.js";
 
 // `cited` with `decides` and the typed claim binding (docs/product/rubric-prd.md §4.6, RULED #48-#55, §10).
 
@@ -283,7 +283,7 @@ test("gate: a passing cited-with-decides checkpoint advances with no requiresHum
     schema: 1, goal: "g", inputs: [{ name: "offers", sha256: sha(REAL) }],
     checkpoints: { pick: { gating: true, checks: [{ id: "c", rule: "cited", claims: "claims", source: "offers", decides: E4 }] } },
   };
-  const gate = new Gate({ audit: { path: auditPath }, rubric: { spec, sha256: rubricSha(spec), advanceOn: ["done"] }, runId });
+  const gate = new Gate(openAreas({ audit: { path: auditPath }, rubric: { spec, sha256: rubricSha(spec), advanceOn: ["done"] }, runId }));
   await gate.init();
   const mkOpts = (out) => ({ inputs: { offers: REAL }, outputBytes: JSON.stringify(out) });
   const badOut = { claims: [claimOf(REAL, { d0: "59", d1: "7:00 AM" })] };

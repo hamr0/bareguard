@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate, PAYLOAD_FIELDS } from "../src/index.js";
+import { openAreas } from "./_helpers.js";
 
 // BG-4 — PAYLOAD_FIELDS is re-exported from the package entry (the 0.11.0
 // changelog claimed it was; it was only exported from the primitive module) and
@@ -12,7 +13,7 @@ test("BG-4 — PAYLOAD_FIELDS is exported from the package entry, frozen, comple
 });
 
 test("safe defaults — DROP TABLE denied without any user config", async () => {
-  const gate = new Gate({});
+  const gate = new Gate(openAreas({}));
   await gate.init();
   const dec = await gate.check({ type: "bash", cmd: "echo DROP TABLE users" });
   assert.equal(dec.outcome, "deny");
@@ -20,7 +21,7 @@ test("safe defaults — DROP TABLE denied without any user config", async () => 
 });
 
 test("safe defaults — rm -rf / denied without any user config", async () => {
-  const gate = new Gate({});
+  const gate = new Gate(openAreas({}));
   await gate.init();
   const dec = await gate.check({ type: "bash", cmd: "rm -rf /home/user" });
   assert.equal(dec.outcome, "deny");
@@ -28,14 +29,14 @@ test("safe defaults — rm -rf / denied without any user config", async () => {
 });
 
 test("safe defaults — TRUNCATE TABLE denied", async () => {
-  const gate = new Gate({});
+  const gate = new Gate(openAreas({}));
   await gate.init();
   const dec = await gate.check({ type: "bash", cmd: "psql -c 'TRUNCATE TABLE accounts'" });
   assert.equal(dec.outcome, "deny");
 });
 
 test("safe defaults — destructive verbs trigger ask, no humanChannel → deny+halt", async () => {
-  const gate = new Gate({});
+  const gate = new Gate(openAreas({}));
   await gate.init();
   const dec = await gate.check({ type: "fetch", url: "https://api.x/delete-account/123" });
   assert.equal(dec.outcome, "deny");
@@ -50,7 +51,7 @@ test("safe defaults — humanChannel approves the destructive verb", async () =>
     assert.equal(event.rule, "content.askPatterns");
     return { decision: "allow", reason: "operator approved deletion of user 123" };
   };
-  const gate = new Gate({ humanChannel: channel });
+  const gate = new Gate(openAreas({ humanChannel: channel }));
   await gate.init();
   const dec = await gate.check({ type: "fetch", url: "https://api.x/delete-account/123" });
   assert.equal(dec.outcome, "allow");
@@ -61,7 +62,7 @@ test("safe defaults — DELETE FROM with WHERE clause is not hard-denied by deny
   // The deny pattern must not fire; the ask pattern will fire (expected safe-default),
   // so wire a permissive humanChannel to let it through.
   const channel = async () => ({ decision: "allow", reason: "sql is fine" });
-  const gate = new Gate({ humanChannel: channel });
+  const gate = new Gate(openAreas({ humanChannel: channel }));
   await gate.init();
   const dec = await gate.check({ type: "bash", cmd: "psql -c 'DELETE FROM users WHERE id=42'" });
   assert.equal(dec.outcome, "allow", "DELETE FROM ... WHERE must not be hard-denied");
@@ -69,7 +70,7 @@ test("safe defaults — DELETE FROM with WHERE clause is not hard-denied by deny
 });
 
 test("safe defaults — DELETE FROM without WHERE is denied", async () => {
-  const gate = new Gate({});
+  const gate = new Gate(openAreas({}));
   await gate.init();
   const dec = await gate.check({ type: "bash", cmd: "psql -c 'DELETE FROM users'" });
   assert.equal(dec.outcome, "deny");
@@ -77,7 +78,7 @@ test("safe defaults — DELETE FROM without WHERE is denied", async () => {
 });
 
 test("safe defaults — git push --force is denied", async () => {
-  const gate = new Gate({});
+  const gate = new Gate(openAreas({}));
   await gate.init();
   const dec = await gate.check({ type: "bash", cmd: "git push --force origin" });
   assert.equal(dec.outcome, "deny");
@@ -96,7 +97,7 @@ test("safe defaults — git push --force is denied", async () => {
 // empty config would now deny at the fs step for reasons unrelated to what
 // these tests check (content payload scoping, not fs scoping).
 test("BG-3 — destructive verbs in a write payload (args.contents) do NOT deny", async () => {
-  const gate = new Gate({ fs: { writeScope: ["/repo"] } });
+  const gate = new Gate(openAreas({ fs: { writeScope: ["/repo"] } }));
   await gate.init();
   const dec = await gate.check({
     type: "write",
@@ -104,11 +105,11 @@ test("BG-3 — destructive verbs in a write payload (args.contents) do NOT deny"
     args: { path: "/repo/migrations/001.sql", contents: "DROP TABLE users;\n-- also rm -rf / in a comment" },
   });
   assert.equal(dec.outcome, "allow", "payload bytes must not trigger content.denyPatterns");
-  assert.equal(dec.rule, "default");
+  assert.equal(dec.rule, "tools.allowlist");
 });
 
 test("BG-3 — code vocabulary in a write payload (args.content) does NOT ask", async () => {
-  const gate = new Gate({ fs: { writeScope: ["/repo"] } });
+  const gate = new Gate(openAreas({ fs: { writeScope: ["/repo"] } }));
   await gate.init();
   const dec = await gate.check({
     type: "write",
@@ -116,11 +117,11 @@ test("BG-3 — code vocabulary in a write payload (args.content) does NOT ask", 
     args: { path: "/repo/src/read.js", content: "// remove the dropped filter; delete stale entries\nfunction purge(){}" },
   });
   assert.equal(dec.outcome, "allow", "payload code vocab must not trigger content.askPatterns");
-  assert.equal(dec.rule, "default");
+  assert.equal(dec.rule, "tools.allowlist");
 });
 
 test("BG-3 — the SAME destructive command in a command field still denies", async () => {
-  const gate = new Gate({});
+  const gate = new Gate(openAreas({}));
   await gate.init();
   const dec = await gate.check({ type: "bash", cmd: "psql -c 'DROP TABLE users'" });
   assert.equal(dec.outcome, "deny");
@@ -128,7 +129,7 @@ test("BG-3 — the SAME destructive command in a command field still denies", as
 });
 
 test("BG-3 — a structural method:DELETE field still asks (payload strip does not blind it)", async () => {
-  const gate = new Gate({});
+  const gate = new Gate(openAreas({}));
   await gate.init();
   const dec = await gate.check({
     type: "http",
@@ -140,12 +141,12 @@ test("BG-3 — a structural method:DELETE field still asks (payload strip does n
 });
 
 test("safe defaults — overridable with empty patterns", async () => {
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     content: { denyPatterns: [], askPatterns: [] },
-  });
+  }));
   await gate.init();
   const dec = await gate.check({ type: "bash", cmd: "echo DROP TABLE users" });
   // user has explicitly disabled safe defaults; no other rule fires
   assert.equal(dec.outcome, "allow");
-  assert.equal(dec.rule, "default");
+  assert.equal(dec.rule, "tools.allowlist");
 });
