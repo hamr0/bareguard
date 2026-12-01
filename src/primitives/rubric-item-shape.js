@@ -12,7 +12,7 @@
 
 import { clip, MAX_ITEMS, MAX_LIST, MAX_LIST_ENTRIES, typeName } from "./rubric.js";
 import { isArr } from "./rubric-helpers.js";
-import { extractValue, parseBound, compareBounds } from "./rubric-locate.js";
+import { extractValue, parseBound, compareBounds, parseGrammar, decToString } from "./rubric-locate.js";
 import { readCellNumber } from "./rubric-cells.js";
 
 /** A money / date / time string over this many UTF-16 units is not one value: it is red without being read (bounds the reader's input). */
@@ -71,6 +71,97 @@ function readWhole(decide, raw) {
   return { ...r, forms };
 }
 
+// ---- number `quantity` (RULED #87): one number read out of a sentence-like string ---------------------------------------------------------
+
+/**
+ * Clean ONE space-separated piece for unit matching: strip a trailing citation ref `[digits]` (repeatable), then leading `(` `[` and
+ * trailing `)` `]` `,` `;` `.`, repeating until nothing changes. Only a COPY is cleaned; the worker's string is never changed.
+ */
+export function cleanPiece(piece) {
+  let p = piece;
+  for (;;) {
+    const before = p;
+    // from the right, ONE step at a time so a citation ref is seen before its "]" is taken as a plain bracket: "ft)[157]," -> "ft"
+    let b = p.length;
+    while (b > 0) {
+      if (p[b - 1] === "]") {
+        const j = p.lastIndexOf("[", b - 1);
+        if (j >= 0 && j < b - 2 && /^\d+$/.test(p.slice(j + 1, b - 1))) {
+          b = j;
+          continue;
+        }
+      }
+      if (!")],;.".includes(p[b - 1])) break;
+      b--;
+    }
+    let a = 0;
+    while (a < b && (p[a] === "(" || p[a] === "[")) a++;
+    p = p.slice(a, b);
+    if (p === before) return p;
+  }
+}
+
+/** One clean number piece (the cells grammar for "."; the cited reader's mirrored grammar for ","; optional sign and one currency symbol). */
+function readQtyNumber(piece, comma) {
+  if (!comma) return readCellNumber(piece);
+  let a = 0;
+  let neg = false;
+  if (piece[0] === "+" || piece[0] === "-") {
+    neg = piece[0] === "-";
+    a = 1;
+  }
+  if ("$€£".includes(piece[a] ?? "x")) a++;
+  const d = parseGrammar(piece, a, piece.length, true);
+  if (d === null) return null;
+  const n = Number(decToString(d));
+  return Number.isFinite(n) ? (neg ? -n : n) : null;
+}
+
+const HAS_LETTER = /\p{L}/u;
+const HAS_DIGIT = /\p{Nd}/u;
+
+/**
+ * Read ONE number out of `raw` by the signed `quantity` plan `{ units, comma }` (`units`: arrays of pieces; empty = the token rule), or
+ * null (red `bad-number`). Unit signed: every occurrence of a signed unit (a run of cleaned pieces, whole pieces, case-sensitive) needs a
+ * clean number as the cleaned piece just before it; no occurrence, a bad one, or two different values is null; the same value twice is one.
+ * No unit: pieces with a letter are text, pieces without a digit are skipped, a piece with a digit and no letter must be a clean number,
+ * and exactly one such piece must exist.
+ */
+function readQuantity(raw, q) {
+  if (raw.length > READ_CAP) return null;
+  const t = raw.replace(/\s+/g, " ").trim();
+  if (t === "") return null;
+  const pieces = t.split(" ");
+  if (q.units.length === 0) {
+    let found = null;
+    for (const w of pieces) {
+      if (HAS_LETTER.test(w) || !HAS_DIGIT.test(w)) continue;
+      const n = readQtyNumber(w, q.comma);
+      if (n === null || found !== null) return null;
+      found = n;
+    }
+    return found;
+  }
+  const cl = pieces.map(cleanPiece);
+  let found = null;
+  for (const u of q.units) {
+    for (let i = 0; i + u.length <= cl.length; i++) {
+      let hit = true;
+      for (let k = 0; k < u.length; k++) {
+        if (cl[i + k] !== u[k]) {
+          hit = false;
+          break;
+        }
+      }
+      if (!hit) continue;
+      const n = i === 0 ? null : readQtyNumber(cl[i - 1], q.comma);
+      if (n === null || (found !== null && found !== n)) return null;
+      found = n;
+    }
+  }
+  return found;
+}
+
 function urlOk(raw) {
   const t = raw.trim();
   // the authority must be non-empty in the RAW input (WHATWG repairs "https:///path" to host "path" and "\\" to "/"), so: scheme, "//", then a char that is not "/" or "\"
@@ -121,6 +212,11 @@ function planSpec(name, s) {
   else if (s.kind === "oneOf") {
     p.fold = s.ignoreCase === true;
     p.set = new Set(p.fold ? s.values.map((v) => v.toLowerCase()) : s.values);
+  } else if (s.kind === "number") {
+    if (s.quantity !== undefined) {
+      const u = s.quantity.unit;
+      p.quantity = { units: u === undefined ? [] : (Array.isArray(u) ? u : [u]).map((x) => x.split(" ")), comma: s.quantity.decimal === "," };
+    }
   } else if (s.kind === "money" || s.kind === "date" || s.kind === "time") {
     p.decide = decideOf(s.kind, s);
     for (const k of ["min", "max", "gt", "lt"]) if (s[k] !== undefined) p[k] = parseBound(s.kind, s[k]).value;
@@ -214,7 +310,10 @@ function checkValue(rec, at, p, v, i, path, depth, cx) {
   if (p.kind === "number") {
     let n;
     if (typeof v === "number") n = v;
-    else if (s.fromText === true && typeof v === "string") {
+    else if (p.quantity !== undefined && typeof v === "string") {
+      n = readQuantity(v, p.quantity);
+      if (n === null) return add(rec, `${at}:bad-number`);
+    } else if (s.fromText === true && typeof v === "string") {
       n = readCellNumber(v);
       if (n === null) return add(rec, `${at}:bad-number`);
     } else return add(rec, `${at}:wrong-type`);

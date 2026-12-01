@@ -19,7 +19,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { resolveWithSymlinks, findSymlinkComponent, within, norm } from "./fs.js";
 import { evaluate, makeEnv, tableShaOf, signedProblem, ruleFieldNames, CELLS_RULES, CELLS_GAP_KINDS, FIELD_DOCS, VOCAB_OPS, EXAMPLE_TABLES, DATE_FORMATS, TABLE_MAX_CELLS, TABLE_MAX_CHARS, CLAIM_MAX } from "./rubric-cells.js";
-import { evalItemShape, resolveItemPath, COMPARE_KINDS, UNIQUE_KINDS } from "./rubric-item-shape.js";
+import { evalItemShape, resolveItemPath, cleanPiece, COMPARE_KINDS, UNIQUE_KINDS } from "./rubric-item-shape.js";
 import { MONTH_LANGS, MONTH_NAME_MAX } from "./rubric-months.js";
 import { parseBound, compareBounds, decideQuote, parseClaimValue, displayCanon, parseClaimText, textPresent, textAfter, textSpanPresent, textSpanAfter } from "./rubric-locate.js";
 
@@ -346,9 +346,19 @@ const MAX_ITEM_OBJECT_DEPTH = 2; // object levels below the item: item -> object
 const ITEM_MIN = { type: "integer", required: false, min: 0 };
 const ITEM_MAX = { type: "integer", required: false, min: 1 };
 const DV = DECIDES.shapes.value.fields;
+// `number` `quantity` (RULED #87): one number read out of a sentence-like string. Validated by checkQuantity.
+const ITEM_QUANTITY = {
+  type: "item-quantity",
+  required: false,
+  keys: { unit: DV.unit, decimal: DV.decimal },
+  example: {
+    check: { id: "heights", rule: "itemShape", field: "items", fields: { name: { kind: "text", required: true, minChars: 1 }, ft: { kind: "number", required: true, quantity: { unit: "ft" }, gt: 1000 } } },
+    output: { items: [{ name: "Burj Khalifa", ft: "828 m (2,717 ft)" }] },
+  },
+};
 const ITEM_KIND_FIELDS = {
   text: { minChars: ITEM_MIN, maxChars: ITEM_MAX, minWords: ITEM_MIN, maxWords: ITEM_MAX },
-  number: { min: { type: "number", required: false }, max: { type: "number", required: false }, gt: { type: "number", required: false }, lt: { type: "number", required: false }, fromText: { type: "boolean", required: false, default: false } },
+  number: { min: { type: "number", required: false }, max: { type: "number", required: false }, gt: { type: "number", required: false }, lt: { type: "number", required: false }, fromText: { type: "boolean", required: false, default: false }, quantity: ITEM_QUANTITY },
   oneOf: { values: { type: "string-list", required: true, minItems: 1, maxItems: 50, itemType: "string", nonBlank: true, itemMaxLength: MAX_SIGNED_LEN, unique: true }, ignoreCase: IGNORE_CASE },
   money: { currency: DV.currency, unit: DV.unit, decimal: DV.decimal, min: DECIDE_BOUND, max: DECIDE_BOUND, gt: DECIDE_BOUND, lt: DECIDE_BOUND },
   date: { lang: DV.lang, months: DV.months, min: DECIDE_BOUND, max: DECIDE_BOUND, gt: DECIDE_BOUND, lt: DECIDE_BOUND },
@@ -390,6 +400,7 @@ const ITEM_FIELDS = {
     "a spec is { kind, required?, ...the kind's options }; required defaults to false (an absent optional field is fine; a present one is still checked); an option the kind does not list is refused",
     "text: a string; minChars/maxChars count Unicode code points, minWords/maxWords count whitespace-separated runs; each min must be <= its max",
     "number: a finite JS number; with fromText: true a string is ALSO read (\"166\", \"1,234.50\"; the cells number reader; a string it rejects is bad-number), without it a string is wrong-type; null is wrong-type",
+    "number quantity (RULED #87, opt-in, refused together with fromText: true): { unit?, decimal? } reads ONE number out of a sentence-like string and never changes it. A JS number is still accepted as is. With unit (a non-blank string of at most 100 characters, or 1 to 10 unique ones; a space inside is an exact multi-piece phrase like \"kWh/100 km\"): the string is split on spaces, a piece is cleaned for matching (a trailing citation [digits] stripped, then leading ( [ and trailing ) ] , ; . stripped, repeated), and every occurrence of a signed unit (whole pieces, case-sensitive: \"m\" never matches \"mm\", \"m2\" or \"3.5mm\") needs a clean number as the cleaned piece just before it; no occurrence, a missing or unclean number before one (\"74-76\"), or two different values is bad-number, the same value repeated is one value, all other text is ignored. Without unit: pieces with a letter are text, pieces without a digit are skipped, a piece with a digit and no letter must be a clean number, and exactly one such piece must exist, else bad-number. decimal \".\" (default) reads like fromText (\"1,234.5\", an optional sign and one currency symbol); decimal \",\" makes \",\" the decimal mark and \".\" the thousands group (\"15,1\"; \"93.500\" is 93500). A string over 200 characters is bad-number. min/max/gt/lt, compare and uniqueBy run on the number read",
     "oneOf: a string equal to one of values (1 to 50 distinct non-blank strings); ignoreCase folds both sides with toLowerCase and refuses values equal after folding",
     "money: a string that reads, whole, as ONE money value like a cited money decide (currency and/or unit, at least one; decimal \",\" optional); min/max bound the amount",
     "date: a string that reads, whole, as ONE date: ISO YYYY-MM-DD unless lang or months (exclusive) is signed, like a cited date decide; min/max are ISO date strings",
@@ -1890,6 +1901,9 @@ function checkItemSpec(d, spec, w, depth, budget, ofMode) {
     if (fd.type === "item-fields") {
       if (depth >= d.maxObjectDepth) throw fail(`${w}.kind`, `object nests more than ${d.maxObjectDepth} levels below the item`);
       checkItemFields(d, x, `${w}.${k}`, depth + 1, budget);
+    } else if (fd.type === "item-quantity") {
+      checkQuantity(fd, x, `${w}.${k}`);
+      if (spec.fromText === true) throw fail(`${w}.fromText`, "is refused together with quantity (quantity reads a string its own way; sign one of them)");
     } else if (fd.type === "item-of") {
       chargeSpecs(d, budget, 1, `${w}.${k}`); // the list is one spec, its `of` one more
       checkItemSpec(d, x, `${w}.${k}`, depth, budget, true);
@@ -1915,6 +1929,20 @@ function checkItemSpec(d, spec, w, depth, budget, ofMode) {
   if (kind === "oneOf" && spec.ignoreCase === true) noFoldDuplicates(spec.values, `${w}.values`);
   if (kind === "money" && spec.currency === undefined && spec.unit === undefined) throw fail(`${w}.currency`, "money needs at least one of currency or unit");
   if (kind === "date" && spec.lang !== undefined && spec.months !== undefined) throw fail(`${w}.months`, "is refused together with lang (sign a built-in language or your own month names, not both)");
+}
+
+/** `number` `quantity` (RULED #87): `{ unit?, decimal? }`, both validated like a money decide's; a unit must be what the matcher can match. */
+function checkQuantity(fd, x, where) {
+  if (!isPlainObject(x)) throw fail(where, "must be an object { unit?, decimal? }");
+  for (const k of Object.keys(x)) if (!Object.hasOwn(fd.keys, k)) throw fail(`${where}.${k}`, "is not a recognised quantity option (unit, decimal)");
+  for (const [k, f] of Object.entries(fd.keys)) if (x[k] !== undefined) checkValue(f, x[k], `${where}.${k}`);
+  if (x.unit === undefined) return;
+  (Array.isArray(x.unit) ? x.unit : [x.unit]).forEach((u, i) => {
+    const at = Array.isArray(x.unit) ? `${where}.unit[${i}]` : `${where}.unit`;
+    if (u.split(" ").some((piece) => piece === "" || cleanPiece(piece) !== piece || /\s/.test(piece))) {
+      throw fail(at, "must be pieces joined by ONE plain space, each unchanged by cleaning (no leading or trailing space, no other whitespace, no leading ( [ , no trailing ) ] , ; . or [digits]), or it could never match");
+    }
+  });
 }
 
 /** `itemShape` `fields` (RULED #83). Every refusal names its path. `depth` = object levels already entered; `budget.n` counts specs across the whole check. */
