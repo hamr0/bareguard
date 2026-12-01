@@ -73,6 +73,7 @@ import { Gate } from "bareguard";
 const gate = new Gate({
   tools: { allowlist: ["bash", "read", "fetch"] },
   bash:  { allow: ["git", "ls"], denyPatterns: [/sudo/, /rm\s+-rf/] },
+  net:   { allowDomains: ["api.example.com"] },   // say it, or url actions ask (net.allowDomains.unset)
   budget: { maxCostUsd: 5.00, maxTokens: 100_000 },
   humanChannel: async (event) => {
     // Your UX: TUI, Slack, web button, PIN — bareguard knows none of it.
@@ -262,15 +263,16 @@ THE 6 STEPS (first match wins; all action severity unless noted)
   4. content.askPatterns            → askHuman  (fires even on allowlisted tools)
   4b. flags ask                     → askHuman  (action[field] value maps to "ask", e.g. provenance:"web")
   5. tools.allowlist enforcement    → set+match: allow; set+miss: deny (rule: tools.allowlist.exclusive)
+                                      UNSET asks (tools.allowlist.unset); see "Closed defaults" below
      (set to [] = scope of nothing = deny all; a non-array denies via tools.allowlist.invalid;
-      only an ABSENT/null key skips this step)
+      an ABSENT/null key asks tools.allowlist.unset, except in rwx mode)
      — OR, if `rwx` config is present, rwx mode runs in this SAME slot instead
        (mutually exclusive with tools.allowlist/bash.allow/bash.classify, §23.2):
        an unlisted tool/command/agent denies rwx.unlisted, a listed-but-insufficient
        letter denies rwx.denied, an unmatchable rwx config denies rwx.invalid, and a
        joined/chained bash command not listed verbatim denies rwx.joined. See
        [rwx mode](#rwx-mode-operator-tagged-capability-letters-23) below.
-  6. default                        → allow
+  6. default                        → allow (only reached when nothing above decided)
 
 AFTER THE 6 STEPS (only when a `rubric` is configured; deny-only, Law 9)
   R. rubric advance rules           → deny  (rubric.invalid on every action; for an action whose
@@ -287,6 +289,19 @@ still fire first: e.g. an rwx-held `bash` command matching a *universal*
 `content.denyPatterns`, never reaching rwx's own `rwx.joined` check at step 5.
 
 Universal denies first (1-2b-3), universal asks second (4-4b), capability scope third (5), default last (6). Allowlist is **scope-only** — does not silence asks (this is a v0.5 amendment to v0.4's original spec). **`flags` reads a named field's value directly** (`action.provenance` / `action.injectionRisk`), never `JSON.stringify` — so an adopter passes a structured verdict, not text. Both arms sit before the allowlist, so a flagged action is gated even when its `type` is allowlisted (floor supremacy). Rule id is `flags.<field>` (e.g. `flags.injectionRisk`).
+
+### Closed defaults: unset asks, `["*"]` opens (ruling #86)
+
+Say what is open, or the action asks. Unset `tools.allowlist` (outside rwx), `bash.allow` and `net.allowDomains` raise an ask with rule `tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset`; with no `humanChannel` an ask is a deny, and a human `{decision:"allow"}` lets that one action through. A sole `["*"]` opens an area on purpose (`bash.allow: ["*"]` also skips the shell-metacharacter check; `"*"` mixed with other entries throws at construct and denies `<key>.invalid`). `net.denyPrivateIps` is ON by default and only `false` turns it off; it is a hostname string check with no DNS, so a public name that resolves to `10.x` passes. `fs` is unchanged (unset = deny `fs.*.unset`). In rwx mode the tools rule is skipped (rwx denies by absence) but the net rule applies, so rwx users set `net` too.
+
+```javascript
+// budget-only gate, everything open on purpose
+new Gate({ budget: { maxCostUsd: 5 },
+  tools: { allowlist: ["*"] }, bash: { allow: ["*"] },
+  net: { allowDomains: ["*"], denyPrivateIps: false } });
+```
+
+**`gate.allows()` and the three unset asks.** `allows()` treats an ask as allowed (released behaviour) EXCEPT these three: it returns `false`, so `filterTools` hides the tool and a directory-grep `canRead` prunes the file instead of reading it with nobody asked. The quiet failure mode of an un-migrated harness is an empty tool menu or an empty grep; `check()` of the same action names the rule. A deny anywhere wins over a held unset ask, and the unset ask is raised before the step-4 asks. A humanChannel that answers `terminate` ends the run on the first unset action.
 
 ## Halt vs deny
 

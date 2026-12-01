@@ -2,6 +2,8 @@
 
 Date 2026-11-30, bareguard 0.39.0. This page lists the generic doors an AI agent can act through, the risks inside each door, and an honest judgement of who covers each risk: bareguard, rwxmap, barebox, the harness (the caller's code), or nobody (OPEN). bareguard gates what an action SAYS before it runs, using deterministic rules. It never sees what runs inside an action, and it never runs an LLM or judges intent.
 
+**Defaults are closed (ruling #86).** The lockdown recipes below name what is open on purpose. An UNSET `tools.allowlist` (outside rwx), `bash.allow` or `net.allowDomains` is not open: the action asks (`tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset`), and with no `humanChannel` that is a deny. A sole `["*"]` opens an area on purpose. `net.denyPrivateIps` is on unless `false`; it is a hostname string check with no DNS, so a public name resolving to `10.x` passes.
+
 Sources, kept apart on purpose:
 - **bareguard** cells were checked against bareguard's code (`src/`, `bareguard.context.md`). A claim that could not be checked is marked "unverified".
 - **barebox** cells are AS REPORTED BY the barebox project, from its code and tests on its branch `m12` (unreleased, barebox 0.14.0 in progress) on 2026-11-30. bareguard has not verified them.

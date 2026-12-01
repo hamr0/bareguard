@@ -5,6 +5,33 @@ All notable changes to bareguard are documented here. Format: [Keep a Changelog]
 
 ## [Unreleased]
 
+### Breaking
+
+- **Closed defaults (ruling #86).** An unset `tools.allowlist` (no `rwx`), `bash.allow` or `net.allowDomains` no longer allows: the action ASKS with the new rules `tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset`. With no `humanChannel` an ask is a deny; a human `{decision:"allow"}` lets that one action through (`humanChannel.allow`). `fs` is unchanged (unset = deny `fs.*.unset`).
+- **`["*"]` opens an area on purpose.** `tools.allowlist: ["*"]` always worked; `bash.allow: ["*"]` (any command, the shell-metacharacter check skipped; `denyPatterns`, `content`, `flags`, `bash.classify` still run) and `net.allowDomains: ["*"]` (any host) are new meanings. `"*"` mixed with other entries in `bash.allow` or `net.allowDomains` throws at construct and denies `bash.allow.invalid` / `net.allowDomains.invalid`.
+- **`net.denyPrivateIps` defaults ON**; only an explicit `false` turns it off. It is a hostname string check with no DNS: a public name that resolves to `10.x` passes. Loopback/private hosts DENY (not ask) unless it is `false`.
+- **rwx mode:** the tools rule is skipped (rwx already denies by absence); the net rule applies, so rwx users must set `net` too (a url-carrying action asks `net.allowDomains.unset` otherwise, in every mode).
+- **`gate.allows()` is `false` for the three unset asks** and unchanged for every other ask rule. So bareagent `filterTools` hides the tool and a directory-grep `canRead` prunes the file; an un-migrated harness sees an empty menu or an empty grep with no error.
+- **An ask is louder than a deny for a consumer WITH a `humanChannel`:** without `net` set every url-carrying action raises an ask, in every mode, and the hold/ask shows the raw rule (e.g. `net.allowDomains.unset`). A channel that answers `{decision:"terminate"}` (bareloop does, on both product gates) turns an unset ask into a TERMINATE: an un-migrated harness ends the run on its first unset action, harder than a deny. Ship the openers in the same change as the dependency bump, never as a follow-up.
+- Order: the unset asks are raised after the step-3 denies and the step-5 denies, before the step-4 asks. A deny anywhere wins.
+- `gate.record({type:"llm"})` is unaffected; `gate.check({type:"llm"})` needs `"llm"` in the allowlist or `["*"]`.
+
+Migration:
+
+```js
+// before: budget-only gate, everything else silently allowed
+new Gate({ budget: { maxCostUsd: 5 } });
+
+// after: say what is open
+new Gate({
+  budget: { maxCostUsd: 5 },
+  tools:  { allowlist: ["*"] },      // or ["read", "write", "mcp:linear.app/*"]
+  bash:   { allow: ["*"] },          // only if the agent runs commands; or ["git", "ls"]
+  net:    { allowDomains: ["*"] },   // only if the agent fetches; or ["api.example.com"]
+  // box-style (wall checks private IPs after DNS): net: { allowDomains: ["*"], denyPrivateIps: false }
+});
+```
+
 ### Docs
 
 - **Agent risk map: `docs/wiki/agent-risk-map.md`.** Lists the 10 generic doors an agent acts through. For each risk it names who covers it (bareguard, rwxmap, barebox as reported by barebox, or the harness) and what stays open.
@@ -12,9 +39,9 @@ All notable changes to bareguard are documented here. Format: [Keep a Changelog]
 - **README: new "Agent risk surfaces" section** linking the map. `docs/index.md` regenerated (line counts).
 - No code changes.
 
-### Spec (not built)
+### Spec
 
-- **Ruling #86, closed defaults: spec only.** `docs/product/bareguard-prd.md` §9.3 specs that an unset `tools.allowlist`, `bash.allow` and `net.allowDomains` deny (new rules `tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset`), opened by a sole `["*"]` entry, as one future breaking minor. Nothing in `src/` changes yet; today's behaviour is unchanged.
+- **Ruling #86, closed defaults: built** (see Breaking above). Spec: `docs/product/bareguard-prd.md` §9.3, which now records hamr's picks (ask, not deny; `denyPrivateIps` default ON; fs unchanged) and the consumer answers.
 
 
 ## [0.39.0] - 2026-11-30

@@ -173,3 +173,22 @@ test("gate.record({type:'llm'}) is unaffected by the closed defaults", async () 
 test("rule names are the documented three", () => {
   assert.deepEqual(UNSET.length, 3);
 });
+
+test("an approved step-4 ask cannot skip an unset ask: the unset ask is raised first", async () => {
+  const rules = [];
+  const g = await mk({
+    tools: { allowlist: ["*"] },
+    bash: { classify: true },
+    humanChannel: async (e) => { rules.push(e.rule); return { decision: "allow" }; },
+  });
+  const d = await g.check({ type: "bash", cmd: "rm -rf build" });
+  assert.equal(d.outcome, "allow");
+  assert.deepEqual(rules, ["bash.allow.unset"]);
+});
+
+test("a humanChannel that answers terminate turns an unset ask into a terminate", async () => {
+  const g = await mk({ humanChannel: async () => ({ decision: "terminate", reason: "unset" }) });
+  const d = await g.check({ type: "send_email" });
+  assert.deepEqual([d.outcome, d.rule], ["deny", "gate.terminated"]);
+  assert.equal(g.terminated, true);
+});
