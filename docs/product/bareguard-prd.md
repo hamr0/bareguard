@@ -427,7 +427,7 @@ foot-gun. (bareguard-prd.md:352-358)
 | Tool scope (rwx mode) | `rwx` | rwx already denies by absence (`rwx.unlisted`); `tools.allowlist.unset` is SKIPPED when `rwx` is set | n/a |
 | Bash | `bash.allow` | ask `bash.allow.unset` for any `bash` action (also with no `cmd`) | `bash.allow: ["*"]` as the ONLY entry. Under `rwx`, `bash.allow` is a construct throw already, so the unset ask is skipped there |
 | Net | `net.allowDomains` | ask `net.allowDomains.unset` for any action carrying `url`/`args.url`, after `net.invalidUrl` and `net.denyPrivateIps`. Applies in rwx mode too | `net.allowDomains: ["*"]` as the ONLY entry |
-| Private hosts | `net.denyPrivateIps` | default ON (a deny, not an ask): loopback, private, link-local, `169.254.169.254`, `localhost`, `127.0.0.2`, IPv6 forms | `net.denyPrivateIps: false` (only an explicit `false`) |
+| Private hosts | `net.denyPrivateIps` | default ON (a deny, not an ask): loopback, private, link-local, `169.254.169.254`, `localhost`, `*.localhost` (RFC 6761), one trailing dot (`localhost.`), `127.0.0.2`, IPv6 forms | `net.denyPrivateIps: false` (only an explicit `false`) |
 | fs | `fs.readScope` / `fs.writeScope` | already deny, `fs.<scope>.unset`. **Decided unchanged: fs is NOT loosened to ask.** hamr raises it separately | scope roots |
 
 **`"*"` as the sole entry (what each matcher does):**
@@ -438,7 +438,7 @@ foot-gun. (bareguard-prd.md:352-358)
 - `"*"` mixed with other entries in `bash.allow` or `net.allowDomains` throws at construct (`invalid bareguard config: <key> "*" must be the only entry ...`) and denies `bash.allow.invalid` / `net.allowDomains.invalid` at check (a config swapped after construct), the same pair every config-shape key has.
 - Why not a boolean (`net.allowAny: true`)? One more key, and it could coexist with a list. A sole `"*"` is one value in the key the operator already has to think about.
 
-**`net.denyPrivateIps` is a hostname string check, no DNS.** A public name that resolves to `10.x` passes; a rebinding domain passes. It is defense-in-depth, not an SSRF boundary. A consumer whose wall checks private addresses AFTER DNS (barebox) is stronger than this check and writes `denyPrivateIps:false`.
+**`net.denyPrivateIps` is a hostname string check, no DNS.** It covers `localhost`, `*.localhost`, one trailing dot, and private/loopback/link-local IP literals (no other names: no `*.local`, no `*.internal`). A public name that resolves to `10.x` still passes; a rebinding domain passes (use a DNS-aware wall like barebox for that). It is defense-in-depth, not an SSRF boundary. A consumer whose wall checks private addresses AFTER DNS (barebox) is stronger than this check and writes `denyPrivateIps:false`.
 
 **Out of scope, on purpose (not permissions):**
 

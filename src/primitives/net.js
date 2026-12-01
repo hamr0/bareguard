@@ -8,7 +8,7 @@
 // Domain allowlist + private-IP deny.
 
 /**
- * True if `host` is a loopback/private/link-local IP or "localhost" (IPv4 + IPv6 incl. mapped/compatible forms).
+ * True if `host` is a loopback/private/link-local IP literal, "localhost" or "*.localhost" (one trailing dot tolerated; IPv4 + IPv6 incl. mapped/compatible forms). Hostname string only, no DNS.
  * @param {string} host hostname or IP literal (IPv6 brackets tolerated)
  * @returns {boolean}
  */
@@ -19,8 +19,11 @@ function isPrivateIp(host) {
   // them so the IPv6 matchers below actually fire. Without this every IPv6
   // branch is dead code and denyPrivateIps is a no-op for IPv6.
   if (h.startsWith("[") && h.endsWith("]")) h = h.slice(1, -1);
+  // Fully-qualified form: ONE trailing dot ("localhost.", "10.0.0.1.") names the same host.
+  if (h.endsWith(".")) h = h.slice(0, -1);
 
-  if (h === "localhost") return true;
+  // RFC 6761: "localhost" and every "*.localhost" name is loopback.
+  if (h === "localhost" || h.endsWith(".localhost")) return true;
   // IPv6 loopback (::1) and unspecified (::, routes to localhost)
   if (h === "::1" || h === "::") return true;
 
@@ -78,9 +81,10 @@ function isPrivateIp(host) {
  * @param {object} [action.args] nested-shape args
  * @param {object} [cfg] net config
  * @param {boolean} [cfg.denyPrivateIps] DEFAULT ON; only an explicit `false` turns it off. Deny private/loopback/link-local hosts.
- *   NOTE: matches the URL's literal host only — it does NOT perform DNS
- *   resolution, so a hostname whose A/AAAA record points at a private address
- *   (e.g. a rebinding domain, `metadata.google.internal`) is NOT caught. This
+ *   Hostname check, no DNS. Covers `localhost`, `*.localhost`, one trailing dot
+ *   (`localhost.`), and private/loopback/link-local IP literals. A public name
+ *   whose A/AAAA record points at a private address (a rebinding domain,
+ *   `metadata.google.internal`) still passes; use a DNS-aware wall (e.g. barebox) for that. This
  *   is defense-in-depth, not an SSRF boundary; use `allowDomains` (a fail-closed
  *   allowlist) when egress must be bounded.
  * @param {string[]} [cfg.allowDomains] host must equal or be a subdomain of one of these. Unset (`undefined`/`null`) asks with rule `net.allowDomains.unset` (a deny when no humanChannel is wired); applies in rwx mode too. A SOLE `["*"]` opens any host on purpose (the private-host check still runs unless `denyPrivateIps:false`). `"*"` mixed with other entries denies `net.allowDomains.invalid`.

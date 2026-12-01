@@ -72,7 +72,7 @@ if (decision.outcome === "allow") {
 }
 ```
 
-**Defaults are closed.** Say what is open or the action asks (a deny when no `humanChannel` is wired): an unset `tools.allowlist` (outside `rwx`), `bash.allow` or `net.allowDomains` raises the rule `tools.allowlist.unset`, `bash.allow.unset` or `net.allowDomains.unset`. A sole `["*"]` opens an area on purpose (`"*"` mixed with other entries is refused). `net.denyPrivateIps` is on unless you set it `false`; it checks the hostname string only, with no DNS. Migrating a budget-only gate:
+**Defaults are closed.** Say what is open or the action asks (a deny when no `humanChannel` is wired): an unset `tools.allowlist` (outside `rwx`), `bash.allow` or `net.allowDomains` raises the rule `tools.allowlist.unset`, `bash.allow.unset` or `net.allowDomains.unset`. A sole `["*"]` opens an area on purpose (`"*"` mixed with other entries is refused). `net.denyPrivateIps` is on unless you set it `false`; it checks the hostname string only, with no DNS: `localhost`, `*.localhost`, a trailing dot (`localhost.`) and private/loopback/link-local IP literals are denied, while a public name that resolves to a private IP still passes (use a DNS-aware wall like barebox for that). Migrating a budget-only gate:
 
 ```js
 new Gate({

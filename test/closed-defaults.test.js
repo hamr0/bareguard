@@ -261,3 +261,15 @@ test("the classify tier rides the unset ask (same classification/tier fields), a
   assert.equal(ev.length, 1);
   assert.deepEqual(ev[0].also, ["content.askPatterns"]);
 });
+
+test("net.denyPrivateIps: localhost forms (trailing dot, case, *.localhost) deny; look-alikes do not", async () => {
+  const g = await mk({ tools: { allowlist: ["*"] }, net: { allowDomains: ["*"] } });
+  for (const url of ["http://localhost./", "http://LOCALHOST./", "http://foo.localhost/", "http://a.b.localhost./", "http://FOO.Localhost/x"]) {
+    assert.equal((await g.check({ type: "fetch", url })).rule, "net.denyPrivateIps", url);
+  }
+  for (const url of ["http://localhost.example.com/", "http://notlocalhost/", "http://localhostx.com/", "http://example.com/"]) {
+    const d = await g.check({ type: "fetch", url });
+    assert.notEqual(d.rule, "net.denyPrivateIps", url);
+    assert.equal(d.outcome, "allow", url);
+  }
+});
