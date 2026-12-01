@@ -3,6 +3,12 @@
 All notable changes to bareguard are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
 
+## [Unreleased]
+
+### Added
+
+- **`itemShape` `number` option `quantity` (ruling #87).** `quantity: { unit?, decimal? }` reads ONE number out of a sentence-like string: with `unit` (a string or 1-10 unique ones; a space inside is an exact multi-piece phrase) it finds whole-piece, case-sensitive occurrences of the unit (after stripping a citation ref `[n]` and edge brackets/punctuation from a copy of each piece) and reads the clean number just before each one; none, an unclean number, or two different values is `bad-number` (the same value repeated is one). Without `unit`, exactly one digit-only piece must be a clean number and pieces with a letter are ignored. `decimal: ","` makes "," the decimal mark. A JS number is still accepted; `quantity` with `fromText: true` is refused at `createRubric`; a spec that does not sign it keeps its `rubricSha`; no new reason word. Docs: `docs/product/rubric-rules.md`.
+
 ## [0.40.0] - 2026-12-01
 
 ### Breaking
