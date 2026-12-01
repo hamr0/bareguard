@@ -120,6 +120,35 @@ function readQtyNumber(piece, comma) {
 const HAS_LETTER = /\p{L}/u;
 const HAS_DIGIT = /\p{Nd}/u;
 
+/** True when `raw` ends with `,` `;` `)` `]`, looking past any trailing citation refs `[digits]`. */
+function endsWithSeparator(raw) {
+  let b = raw.length;
+  while (b > 0 && raw[b - 1] === "]") {
+    const j = raw.lastIndexOf("[", b - 1);
+    if (j >= 0 && j < b - 2 && /^\d+$/.test(raw.slice(j + 1, b - 1))) b = j;
+    else break;
+  }
+  return b > 0 && ",;)]".includes(raw[b - 1]);
+}
+
+/**
+ * Unit mode: is the number at piece `j` possibly the END of a range or list ("2 to 3 cm", "1 234 kg", "2700 bis 6000 km")? An EARLIER
+ * NUMBER is a cleaned piece at j-1 or j-2 with a digit and no letter (wider than a clean number on purpose: "9:09" and "1/2" count; a
+ * wrong red is fine, a wrong green is not). It is cleared only when BOTH hold: (a) a separator: the raw piece j starts with "(" or "[",
+ * or a raw piece in [k, j-1] ends with `,` `;` `)` `]`; (b) a piece strictly between k and j holds a letter. k = j-1 is never cleared.
+ */
+function earlierNumber(pieces, cl, j) {
+  for (let k = j - 1; k >= 0 && k >= j - 2; k--) {
+    if (!HAS_DIGIT.test(cl[k]) || HAS_LETTER.test(cl[k])) continue;
+    let sep = pieces[j][0] === "(" || pieces[j][0] === "[";
+    for (let m = k; m < j && !sep; m++) sep = endsWithSeparator(pieces[m]);
+    let letter = false;
+    for (let m = k + 1; m < j && !letter; m++) letter = HAS_LETTER.test(pieces[m]);
+    if (!(sep && letter)) return true;
+  }
+  return false;
+}
+
 /**
  * Read ONE number out of `raw` by the signed `quantity` plan `{ units, comma }` (`units`: arrays of pieces; empty = the token rule), or
  * null (red `bad-number`). Unit signed: every occurrence of a signed unit (a run of cleaned pieces, whole pieces, case-sensitive) needs a
@@ -155,6 +184,7 @@ function readQuantity(raw, q) {
       }
       if (!hit) continue;
       const n = i === 0 ? null : readQtyNumber(cl[i - 1], q.comma);
+      if (n !== null && earlierNumber(pieces, cl, i - 1)) return null;
       if (n === null || (found !== null && found !== n)) return null;
       found = n;
     }

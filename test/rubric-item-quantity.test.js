@@ -171,3 +171,27 @@ test("vocabulary: quantity is listed, the description names it, and its worked e
   const r = await checkStep(mk(ex.check), "a", { items: [{ name: "x", ft: "828 m" }, { name: "y", ft: "900 ft" }, { name: "z", ft: "3,000 ft (1 ft)" }] });
   assert.deepEqual(r.gaps[0].items, ["#0:ft:bad-number", "#1:ft:under", "#2:ft:bad-number"]);
 });
+
+test("unit: an EARLIER number just before the read one (a range or a split number) is red unless cleared", async () => {
+  for (const [u, s] of [["kg", "1 234 kg"], ["kg", "1\u00a0234 kg"], ["kg", "1\u202f234 kg"], ["cm", "2 – 3 cm"], ["cm", "2 to 3 cm"], ["cm", "about 2 or 3 cm"], ["cm", "2, 3 cm"], ["cm", "2; 3 cm"], ["cm", "(2) 3 cm"],
+    ["mm", "1.9, 23 mm"], ["mm", "12 MP, f/ 1.9, 23 mm (wide)"], ["km", "2700 bis 6000 km"], ["cm", "186 at 74 cm (29 in) pitch"],
+    ["kg", "9:09 5 kg"], ["cm", "1/2 3 cm"]]) await bad({ unit: u }, s); // the last two are earlier numbers that are not clean numbers
+  await bad({ unit: "mm", decimal: "," }, "72,0 × 81,8 mm");
+});
+
+test("unit: an earlier number is cleared by a separator AND a letter piece between", async () => {
+  await is({ unit: "m" }, "94 ft (29 m)", 29);
+  await is({ unit: "kg" }, "110,000 lb (50,000 kg)", 50000);
+  await is({ unit: "cm" }, "6.2 inches, 94.4 cm", 94.4);
+  await is({ unit: "cm" }, "5 ft, 3 cm", 3);
+  await is({ unit: "kg" }, "max. 20 kg", 20);
+  await is({ unit: "USD" }, "A-102: 24.50 USD", 24.5);
+  await is({ unit: "MP" }, "12 MP, f/ 1.9, 23 mm (wide)", 12);
+  await is({ unit: "ft" }, "828 m (2,717 ft)", 2717);
+  await is({ unit: "m" }, "828 m (2,717 ft)", 828);
+  await is({ unit: "US dollar" }, "from 450 US dollar (460 EUR)", 450);
+  await is({ unit: "ft" }, "94 m (2,717 ft)[1]", 2717);
+  await is({ unit: "ft" }, "94 m)[3] 2,717 ft", 2717); // separator seen past a citation ref
+  await bad({ unit: "ft" }, "94 m 2,717 ft"); // a letter but no separator
+  await bad({ unit: "ft" }, "94 (2,717 ft)"); // a separator but no letter piece between
+});
