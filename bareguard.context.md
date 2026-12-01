@@ -301,7 +301,7 @@ new Gate({ budget: { maxCostUsd: 5 },
   net: { allowDomains: ["*"], denyPrivateIps: false } });
 ```
 
-**`gate.allows()` and the three unset asks.** `allows()` treats an ask as allowed (released behaviour) EXCEPT these three: it returns `false`, so `filterTools` hides the tool and a directory-grep `canRead` prunes the file instead of reading it with nobody asked. The quiet failure mode of an un-migrated harness is an empty tool menu or an empty grep; `check()` of the same action names the rule. A deny anywhere wins over a held unset ask, and the unset ask is raised before the step-4 asks. A humanChannel that answers `terminate` ends the run on the first unset action.
+**`gate.allows()` and the three unset asks.** `allows()` treats an ask as allowed (released behaviour) EXCEPT these three: it returns `false`, so `filterTools` hides the tool and a directory-grep `canRead` prunes the file instead of reading it with nobody asked. The quiet failure mode of an un-migrated harness is an empty tool menu or an empty grep; `check()` of the same action names the rule. A deny anywhere wins over a held unset ask. An action gets ONE ask: it names every unset area (`event.unset`) and folds in a coinciding `bash.classify` tier, `content`/`flags` ask or rwx ask (`event.also`, plus the `classification`/`tier` fields), so one `allow` cannot skip a question. A humanChannel that answers `terminate` ends the run on the first unset action.
 
 ## Halt vs deny
 

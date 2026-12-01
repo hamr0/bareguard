@@ -13,7 +13,7 @@ All notable changes to bareguard are documented here. Format: [Keep a Changelog]
 - **rwx mode:** the tools rule is skipped (rwx already denies by absence); the net rule applies, so rwx users must set `net` too (a url-carrying action asks `net.allowDomains.unset` otherwise, in every mode).
 - **`gate.allows()` is `false` for the three unset asks** and unchanged for every other ask rule. So bareagent `filterTools` hides the tool and a directory-grep `canRead` prunes the file; an un-migrated harness sees an empty menu or an empty grep with no error.
 - **An ask is louder than a deny for a consumer WITH a `humanChannel`:** without `net` set every url-carrying action raises an ask, in every mode, and the hold/ask shows the raw rule (e.g. `net.allowDomains.unset`). A channel that answers `{decision:"terminate"}` (bareloop does, on both product gates) turns an unset ask into a TERMINATE: an un-migrated harness ends the run on its first unset action, harder than a deny. Ship the openers in the same change as the dependency bump, never as a follow-up.
-- Order: the unset asks are raised after the step-3 denies and the step-5 denies, before the step-4 asks. A deny anywhere wins.
+- Order and ONE ask: a deny anywhere wins over an unset ask. An action gets exactly one ask: when several unset areas apply it names all of them (`rule` = the first, `reason` lists every one, additive `unset` array on the decision, humanChannel event and audit line), and coinciding asks (`bash.classify` with its `classification`/`tier`, `content.askPatterns`, `flags`, an rwx ask with its `rwxLetter` fields) are folded into it (`also` array), so one human `allow` cannot skip a question it was not shown.
 - `gate.record({type:"llm"})` is unaffected; `gate.check({type:"llm"})` needs `"llm"` in the allowlist or `["*"]`.
 
 Migration:
@@ -38,6 +38,10 @@ new Gate({
 - **Six allowlist-first lockdown recipes** in the same page, using existing config only: untrusted-input `flags`, browser rwx with `net.allowDomains`, a closed `bash.allow` that reads `cmd`, a closed `net.allowDomains`, `fs` scopes, and MCP tools in the allowlist.
 - **README: new "Agent risk surfaces" section** linking the map. `docs/index.md` regenerated (line counts).
 - No code changes.
+
+### Docs
+
+- **Three starter profiles** (read-only, coder, web) in `docs/wiki/agent-risk-map.md`, read from the page and run against a real Gate by `test/risk-map-profiles.test.js`. Plain configs, no new API. Gate examples in `usage-guide.md` and `harness-cookbook.md` now carry the openers the closed defaults need; `test/docs-examples.test.js` runs them.
 
 ### Spec
 

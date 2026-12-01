@@ -196,6 +196,36 @@ Covers: which MCP tools may be called. Does not cover: an MCP server's own netwo
 
 Not offered on purpose: key-shape deny lists, network-word bash patterns, per-field URL scanning. Each would catch a small share and invite patching; the allowlists above and barebox's wire cover the same risks better.
 
+## Starter profiles (copy, paste, edit the paths)
+
+Three plain `new Gate({...})` configs, not an API: there is no `loadProfile`. Defaults are closed (ruling #86), so each one says what it opens. They are JSON on purpose: `test/risk-map-profiles.test.js` reads these exact blocks from this page, builds a real Gate from each and asserts outcomes, so the page cannot drift from the code. Pass your own `audit`, `budget` and `humanChannel` next to them.
+
+**Profile: read-only** (look at files, nothing else). Opens `tools.allowlist` with read verbs and `fs.readScope`. `bash` and `net` need no key: a tool that is not in the allowlist is denied before any unset ask is raised. If one of your read verbs carries a `url`, add `net.allowDomains`.
+```json
+{
+  "tools": { "allowlist": ["read", "list", "search"] },
+  "fs": { "readScope": ["/srv/agent/in"] }
+}
+```
+
+**Profile: coder** (edit a work folder, run a few commands, no network). Opens the tool verbs, `bash.allow`, both fs scopes and closes `net` with an empty list, so any action carrying a `url` is denied (`net.allowDomains`).
+```json
+{
+  "tools": { "allowlist": ["read", "write", "edit", "bash"] },
+  "bash": { "allow": ["git status", "git diff", "git add", "git commit", "npm test"] },
+  "fs": { "readScope": ["/srv/agent/work"], "writeScope": ["/srv/agent/work"] },
+  "net": { "allowDomains": [] }
+}
+```
+
+**Profile: web** (fetch from a short host list). Opens the `fetch` verb and `net.allowDomains`; `denyPrivateIps` is on by default and is written out here so the intent is visible (a hostname check with no DNS). No `bash` or `fs` key: those tools are not in the allowlist, so they are denied.
+```json
+{
+  "tools": { "allowlist": ["fetch"] },
+  "net": { "allowDomains": ["api.example.com", "docs.example.org"], "denyPrivateIps": true }
+}
+```
+
 ## What stays open
 
 - Prompt injection detection (the floor only limits the damage).

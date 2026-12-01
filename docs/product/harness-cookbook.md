@@ -21,6 +21,7 @@ import { Gate } from "bareguard";
 const FLOOR = {
   tools:   { allowlist: FLOOR_TOOLS, denylist: ["wireMoney"] },  // universal hard deny
   content: {},                       // safe-default askPatterns stay active (destructive verbs → ask)
+  net:     { allowDomains: ["api.example.com"] },  // `fetch` carries a url: say which hosts (unset asks)
   budget:  { maxCostUsd: 5.00 },     // cumulative wall — bounds decomposition (E3)
   humanChannel: yourChannel,
 };
@@ -143,6 +144,7 @@ rides the **same `humanChannel`** as every other ask:
 ```js
 new Gate({
   ...FLOOR,
+  tools: { ...FLOOR.tools, allowlist: [...FLOOR_TOOLS, "bash"] },  // bash must be on the menu
   bash: { allow: ["ls", "echo"] },        // allowlist still scopes WHICH commands run...
   flags: { type: { bash: "ask" } },        // ...but EVERY bash action asks first (4b before 5)
   humanChannel: async (event) => {         // event.kind === "ask", event.action._ctx intact
@@ -163,7 +165,9 @@ nothing more. bareguard holds zero auth logic and never hard-denies a tier; *you
 ```js
 new Gate({
   ...FLOOR,
+  tools: { ...FLOOR.tools, allowlist: [...FLOOR_TOOLS, "bash"] },  // bash on the menu
   bash: {
+    allow: ["*"],                                     // closed defaults: say bash is open, or the first ask is bash.allow.unset
     classify: true,                                   // off by default; opt in
     extraSuperDestructive: [/\bcompanyctl\s+wipe-prod\b/],  // your app-specific tier-3
     // reclassify: (cmd, tier) => tier,               // final per-command override hook
@@ -190,7 +194,7 @@ real tools live in the **parent**, reachable only via RPC — so even a sandbox 
 throw `ERR_ACCESS_DENIED`, and there is no network tool to steal.
 ```js
 // parent (trusted): gate + tools + RPC server
-const gate = new Gate({ ...FLOOR, tools: { ...FLOOR.tools, allowlist: bundleTools } });
+const gate = new Gate({ ...FLOOR, tools: { ...FLOOR.tools, allowlist: bundleTools } });  // FLOOR carries net (see above)
 // child (untrusted body):  node --permission --allow-fs-read=/sandbox body.mjs
 // every tools.call(name, args) in the body → RPC → parent → gate.run() → real tool
 ```
