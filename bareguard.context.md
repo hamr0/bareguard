@@ -48,7 +48,7 @@ One entry point:
 | Deny destructive command patterns | `bash.denyPatterns: [/sudo/, /rm\s+-rf/]` |
 | Tier shell commands by severity → map to ceremony | `bash.classify: true` — classifies each command `safe`/`destructive`/`super_destructive` (Linux/macOS/Windows); tiers 2–3 raise the ask with `event.classification` + `event.tier`; the `humanChannel` maps severity → ceremony (PIN, 2-key, auto-deny). Best-effort/defeatable, **not** a sandbox. Tune via `extraDestructive` / `extraSuperDestructive` / `reclassify` |
 | Restrict file paths the agent can read/write | `fs.readScope`, `fs.writeScope`, `fs.deny` |
-| Egress allowlist / private-IP block | `net.allowDomains`, `net.denyPrivateIps: true` — gates any action carrying `url`/`args.url`, not just `type: "fetch"` (see note 15) |
+| Egress allowlist / private-IP block | `net.allowDomains` (unset asks `net.allowDomains.unset`; `["*"]` opens), `net.denyPrivateIps` (default ON; only `false` turns it off) — gates any action carrying `url`/`args.url`, not just `type: "fetch"` (see note 15) |
 | Share budget across parent + child processes | `budget.sharedFile: "/path/budget.json"` (uses `proper-lockfile`) |
 | Reconstruct family tree from audit | one file at `$XDG_STATE_HOME/bareguard/<root-run-id>.jsonl`; grep `parent_run_id` |
 | Keep secrets out of the audit log | **Default-on (BG-1):** keys `apiKey`/`api_key`/`authorization` + `Bearer …`/`sk-…` values are blanked on every audit line with no config. Extend with `secrets.keys: ["X-Api-Key", "*_token"]`; add value rules with `secrets.envVars: ["ANTHROPIC_API_KEY"]` / `secrets.patterns: [/sk-[A-Za-z0-9]{40,}/]`; opt out with `secrets.redactKeys: false` |
@@ -147,7 +147,7 @@ const gate = new Gate({
 Parent and children share one budget file via `proper-lockfile`.
 
 ```javascript
-// Parent
+// Parent (say what is open too: tools.allowlist / bash.allow / net.allowDomains, see Closed defaults)
 const gate = new Gate({
   budget: { maxCostUsd: 5.00, sharedFile: "/run/agent/budget.json" },
   limits: { maxChildren: 4, maxDepth: 3 },
@@ -257,7 +257,9 @@ THE 6 STEPS (first match wins; all action severity unless noted)
         bash.denyPatterns / bash.allow (when action.type === "bash")
         fs.deny / fs.readScope / fs.writeScope (when read/write/edit; order:
           fs.deny → .unset → lexical miss → .symlinkRoot → .danglingSymlink/.resolveError → .symlinkEscape → fs.deny.resolved)
-        net.allowDomains / net.denyPrivateIps (when fetch)
+        net.allowDomains / net.denyPrivateIps (when the action carries url/args.url)
+        UNSET bash.allow / net.allowDomains do not return here: the ask is held, a later deny wins,
+          and it is raised with step 5's unset ask (ONE ask) BEFORE step 4 — see "Closed defaults" below
         limits.maxChildren / limits.maxDepth (when spawn)
         tools.denyArgPatterns (any tool with matching args)
   4. content.askPatterns            → askHuman  (fires even on allowlisted tools)
@@ -315,6 +317,7 @@ new Gate({ budget: { maxCostUsd: 5 },
 | `bash.denyPatterns` (e.g., `sudo`) | action | return error to LLM, continue loop |
 | `fs.deny`, `fs.readScope`, `fs.writeScope` | action | return error to LLM, continue loop |
 | `net.allowDomains`, `net.denyPrivateIps` | action | return error to LLM, continue loop |
+| `tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset` (area not said; with no `humanChannel` a deny) | action | after humanChannel resolves: terminal allow or deny; the ask names every unset area (`event.unset` / `event.also`) |
 | `tools.allowlist.exclusive` (not in scope) | action | return error to LLM, continue loop |
 | `tools.denyArgPatterns` | action | return error to LLM, continue loop |
 | `rwx.unlisted` (tool/command/agent not in the rwx maps) | action | return error to LLM, continue loop |
@@ -1050,6 +1053,8 @@ These are deliberately NOT in bareguard. Don't look for them — build them or u
 22. **A tool that walks a directory must check every path it touches.** The gate sees only the action you hand it: a grep/glob/find gated as one `{type:"read", path:<root>}` passes when `<root>` is in `fs.readScope`, and the tool then reads every file under it, including paths under `fs.deny` or outside a scope via a nested symlink. Those reads are never checked, and closing that check-to-use gap is the harness's job. Any tool that expands one checked action into many reads/writes should call `await gate.allows({ type: "read", tool: <same tool id>, path: <absolute path> })` per directory BEFORE descending (false: prune the subtree) and per file BEFORE reading (false: skip it). `allows()` is a pure query (no audit line, no budget delta, no humanChannel call) that runs the full rule chain, so `readScope`, `fs.deny`, symlink resolution and `fs.invalidPath` all apply per path (paths must be absolute; the gate never canonicalizes). Limit: `allows()` returns true for anything that is not a deny, so an action that would ASK counts as allowed. `fs` rules never ask, but a `content`/`flags` ask would not be enforced by this pattern. Cost: each call does the realpath/lstat walk described in #14, so total cost grows with the number of paths checked times scope roots times depth; pruning at directories keeps it bounded.
 
 ## Recipes
+
+Each recipe shows the keys it is about. Under the closed defaults a gate that leaves `tools.allowlist`, `bash.allow` or `net.allowDomains` unset asks on the matching actions (a deny with no `humanChannel`), so add the openers from [Closed defaults](#closed-defaults-unset-asks--opens-ruling-86) for the areas the agent really uses.
 
 ### Recipe 1: Wrap an existing executor with `gate.run`
 
