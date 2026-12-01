@@ -164,7 +164,7 @@ const gate = new Gate({
   limits: { maxToolRounds: 30 },
   tools:  { allowlist: ["shell_exec", "shell_read"] },   // the tool NAMES wireGate passes; unset asks
   bash:   { allow: ["git", "ls"] },
-  fs:     { readScope: ["/tmp"], writeScope: ["/tmp"] },
+  fs:     { readScope: ["/path/to/project"], writeScope: ["/path/to/project"] },  // a real path, not a symlink (macOS /tmp is one)
   humanChannel: yourHumanChannel,
 });
 await gate.init();

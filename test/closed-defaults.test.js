@@ -4,7 +4,9 @@
 // (no openAreas helper): they are the tests of the closed defaults.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import path from "node:path";
 import { Gate } from "../src/index.js";
+import { REAL_TMPDIR } from "./_helpers.js";
 
 const mk = async (cfg = {}) => {
   const g = new Gate({ audit: { path: null }, ...cfg });
@@ -28,8 +30,8 @@ test("empty gate, no humanChannel: every unset area denies with its own .unset r
   assert.equal(await rule({}), "tools.allowlist.unset");
   assert.equal(await rule({ type: "llm" }), "tools.allowlist.unset");
   // fs is decided and unchanged: deny, fs.*.unset
-  assert.equal(await rule({ type: "read", path: "/etc/passwd" }), "fs.readScope.unset");
-  assert.equal(await rule({ type: "write", path: "/tmp/x" }), "fs.writeScope.unset");
+  assert.equal(await rule({ type: "read", path: path.join(REAL_TMPDIR, "a") }), "fs.readScope.unset");
+  assert.equal(await rule({ type: "write", path: path.join(REAL_TMPDIR, "b") }), "fs.writeScope.unset");
   // a budget-only gate is the same table
   const b = await mk({ budget: { maxCostUsd: 5 } });
   assert.equal((await b.check({ type: "send_email" })).rule, "tools.allowlist.unset");
@@ -159,7 +161,7 @@ test("gate.allows(): false when the only blocker is an unset ask; an existing as
 test("allows() hides an unset area from a directory-grep style caller but never raised an ask", async () => {
   const asked = [];
   const g = await mk({ humanChannel: async (e) => { asked.push(e); return { decision: "allow" }; } });
-  assert.equal(await g.allows({ type: "read", path: "/x" }), false);
+  assert.equal(await g.allows({ type: "read", path: path.join(REAL_TMPDIR, "x") }), false);
   assert.equal(await g.allows("send_email"), false);
   assert.equal(asked.length, 0, "allows() never calls the humanChannel");
 });

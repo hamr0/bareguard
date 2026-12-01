@@ -198,13 +198,13 @@ Not offered on purpose: key-shape deny lists, network-word bash patterns, per-fi
 
 ## Starter profiles (copy, paste, edit the paths)
 
-Three plain `new Gate({...})` configs, not an API: there is no `loadProfile`. Defaults are closed (ruling #86), so each one says what it opens. They are JSON on purpose: `test/risk-map-profiles.test.js` reads these exact blocks from this page, builds a real Gate from each and asserts outcomes, so the page cannot drift from the code. Pass your own `audit`, `budget` and `humanChannel` next to them.
+Three plain `new Gate({...})` configs, not an API: there is no `loadProfile`. Defaults are closed (ruling #86), so each one says what it opens. They are JSON on purpose: `test/risk-map-profiles.test.js` reads these exact blocks from this page, builds a real Gate from each and asserts outcomes, so the page cannot drift from the code. Pass your own `audit`, `budget` and `humanChannel` next to them. Replace `/path/to/project` with a real absolute path: a scope root must be a real path, not a symlink (on macOS `/tmp` is a symlink to `/private/tmp`, so use the resolved path).
 
 **Profile: read-only** (look at files, nothing else). Opens `tools.allowlist` with read verbs and `fs.readScope`. `bash` and `net` need no key: a tool that is not in the allowlist is denied before any unset ask is raised. If one of your read verbs carries a `url`, add `net.allowDomains`.
 ```json
 {
   "tools": { "allowlist": ["read", "list", "search"] },
-  "fs": { "readScope": ["/srv/agent/in"] }
+  "fs": { "readScope": ["/path/to/project/in"] }
 }
 ```
 
@@ -213,7 +213,7 @@ Three plain `new Gate({...})` configs, not an API: there is no `loadProfile`. De
 {
   "tools": { "allowlist": ["read", "write", "edit", "bash"] },
   "bash": { "allow": ["git status", "git diff", "git add", "git commit", "npm test"] },
-  "fs": { "readScope": ["/srv/agent/work"], "writeScope": ["/srv/agent/work"] },
+  "fs": { "readScope": ["/path/to/project/work"], "writeScope": ["/path/to/project/work"] },
   "net": { "allowDomains": [] }
 }
 ```

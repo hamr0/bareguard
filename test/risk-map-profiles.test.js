@@ -3,7 +3,23 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import path from "node:path";
+import { mkdtempSync } from "node:fs";
 import { Gate } from "../src/index.js";
+import { REAL_TMPDIR } from "./_helpers.js";
+
+// The page's placeholder root is swapped for a real resolved temp dir (a scope root must be a
+// real, absolute, non-symlink path on every OS); the rest of the JSON stays as on the page.
+const ROOT = mkdtempSync(path.join(REAL_TMPDIR, "bareguard-profile-"));
+const PLACEHOLDER = "/path/to/project";
+const at = (...p) => path.join(ROOT, ...p);
+let substituted = 0;
+function swap(v) {
+  if (typeof v === "string" && v.startsWith(PLACEHOLDER)) { substituted++; return path.join(ROOT, v.slice(PLACEHOLDER.length)); }
+  if (Array.isArray(v)) return v.map(swap);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, swap(x)]));
+  return v;
+}
 
 const page = readFileSync(new URL("../docs/wiki/agent-risk-map.md", import.meta.url), "utf8");
 
@@ -12,7 +28,9 @@ function profile(name) {
   assert.ok(at >= 0, `profile ${name} is on the page`);
   const m = page.slice(at).match(/```json\n([\s\S]*?)\n```/);
   assert.ok(m, `profile ${name} has a json block`);
-  return JSON.parse(m[1]);
+  const cfg = JSON.parse(m[1]);
+  if (cfg.fs) { const before = substituted; const out = swap(cfg); assert.ok(substituted > before, "placeholder root present on the page"); return out; }
+  return cfg;
 }
 async function gateOf(name) {
   const g = new Gate({ audit: { path: null }, ...profile(name) });
@@ -22,9 +40,9 @@ async function gateOf(name) {
 
 test("profile read-only", async () => {
   const c = await gateOf("read-only");
-  assert.equal(await c({ type: "read", path: "/srv/agent/in/a.txt" }), "allow:tools.allowlist");
-  assert.equal(await c({ type: "read", path: "/etc/passwd" }), "deny:fs.readScope");
-  assert.equal(await c({ type: "write", path: "/srv/agent/in/a.txt" }), "deny:fs.writeScope.unset");
+  assert.equal(await c({ type: "read", path: at("in", "a.txt") }), "allow:tools.allowlist");
+  assert.equal(await c({ type: "read", path: at("outside", "passwd") }), "deny:fs.readScope");
+  assert.equal(await c({ type: "write", path: at("in", "a.txt") }), "deny:fs.writeScope.unset");
   assert.equal(await c({ type: "bash", cmd: "ls" }), "deny:tools.allowlist.exclusive");
   assert.equal(await c({ type: "fetch", url: "https://a.example/" }), "deny:tools.allowlist.exclusive");
 });
@@ -35,8 +53,8 @@ test("profile coder", async () => {
   assert.equal(await c({ type: "bash", cmd: "npm test" }), "allow:tools.allowlist");
   assert.equal(await c({ type: "bash", cmd: "rm x" }), "deny:bash.allow");
   assert.equal(await c({ type: "bash", cmd: "git status; ls" }), "deny:bash.allow.shellMeta");
-  assert.equal(await c({ type: "write", path: "/srv/agent/work/a.js" }), "allow:tools.allowlist");
-  assert.equal(await c({ type: "write", path: "/srv/agent/other/a.js" }), "deny:fs.writeScope");
+  assert.equal(await c({ type: "write", path: at("work", "a.js") }), "allow:tools.allowlist");
+  assert.equal(await c({ type: "write", path: at("other", "a.js") }), "deny:fs.writeScope");
   assert.equal(await c({ type: "bash", cmd: "git status", url: "https://a.example/" }), "deny:net.allowDomains");
   assert.equal(await c({ type: "fetch", url: "https://a.example/" }), "deny:net.allowDomains");
 });
@@ -49,5 +67,5 @@ test("profile web", async () => {
   assert.equal(await c({ type: "fetch", url: "http://localhost/" }), "deny:net.denyPrivateIps");
   assert.equal(await c({ type: "fetch", url: "http://169.254.169.254/" }), "deny:net.denyPrivateIps");
   assert.equal(await c({ type: "bash", cmd: "ls" }), "deny:tools.allowlist.exclusive");
-  assert.equal(await c({ type: "read", path: "/etc/passwd" }), "deny:fs.readScope.unset");
+  assert.equal(await c({ type: "read", path: at("outside", "passwd") }), "deny:fs.readScope.unset");
 });

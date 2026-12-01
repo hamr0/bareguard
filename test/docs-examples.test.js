@@ -5,7 +5,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import { Gate } from "../src/index.js";
+import { REAL_TMPDIR } from "./_helpers.js";
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 const usage = read("../docs/product/usage-guide.md");
@@ -17,6 +19,7 @@ test("the docs carry the openers these tests mirror", () => {
     'tools: { allowlist: ["*"] },                            // closed defaults: say what is open,',
     'net:   { allowDomains: ["*"] },                         // or the ask below is the unset one',
     'tools:  { allowlist: ["shell_exec", "shell_read"] },',
+    'fs:     { readScope: ["/path/to/project"], writeScope: ["/path/to/project"] },',
     'tools: { allowlist: ["*"] },            // an unset area would be a cached ask too',
   ]) assert.ok(usage.includes(line), line);
   for (const line of [
@@ -47,11 +50,11 @@ test("usage-guide: test idiom — deny-lambda, 3 audit entries, and the ask is t
 test("usage-guide: wireGate example gate — tool names on the menu, bash and fs as written", async () => {
   const g = await mk({
     limits: { maxToolRounds: 30 }, tools: { allowlist: ["shell_exec", "shell_read"] },
-    bash: { allow: ["git", "ls"] }, fs: { readScope: ["/tmp"], writeScope: ["/tmp"] },
+    bash: { allow: ["git", "ls"] }, fs: { readScope: [REAL_TMPDIR], writeScope: [REAL_TMPDIR] },
     humanChannel: async () => ({ decision: "deny" }),
   });
   assert.equal((await g.check({ type: "bash", tool: "shell_exec", cmd: "git status" })).outcome, "allow");
-  assert.equal((await g.check({ type: "read", tool: "shell_read", path: "/tmp/x" })).outcome, "allow");
+  assert.equal((await g.check({ type: "read", tool: "shell_read", path: path.join(REAL_TMPDIR, "x") })).outcome, "allow");
   assert.equal((await g.check({ type: "bash", tool: "shell_exec", cmd: "rm x" })).rule, "bash.allow");
   assert.equal(await g.allows("shell_exec"), true);
   assert.equal(await g.allows({ type: "fetch", tool: "web_fetch", url: "https://a.example/" }), false);
