@@ -488,7 +488,7 @@ new Gate({
 });
 ```
 
-**SemVer surface:** the three `*.unset` rule names, the sole-`"*"` meaning for `bash.allow` and `net.allowDomains`, the `.invalid` refusal of a mixed `"*"`, the unset-asks default of the three keys, `denyPrivateIps` default ON, and `allows()` being `false` for the three unset asks.
+**SemVer surface:** the three `*.unset` rule names, the additive `unset`/`also` fields on the decision, the humanChannel event and the `gate` audit line, the sole-`"*"` meaning for `bash.allow` and `net.allowDomains`, the `.invalid` refusal of a mixed `"*"`, the unset-asks default of the three keys, `denyPrivateIps` default ON, and `allows()` being `false` for the three unset asks.
 
 **Open questions.**
 

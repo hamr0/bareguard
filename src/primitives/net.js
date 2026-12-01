@@ -109,26 +109,24 @@ export function netCheck(action, cfg = {}) {
   if (cfg.allowDomains === undefined || cfg.allowDomains === null) {
     return { outcome: "askHuman", severity: "action", rule: "net.allowDomains.unset", reason: `net.allowDomains is not set; say which hosts may be reached (net.allowDomains: ["api.example.com"] or ["*"] to open the net)` };
   }
-  {
-    // `cfg` is held by reference and can be swapped post-construction; a scope
-    // rule the gate cannot evaluate must fail CLOSED, not throw mid-eval
-    // (`.some` on a non-array) or silently no-op (a falsy non-array).
-    if (!Array.isArray(cfg.allowDomains)) {
-      return {
-        outcome: "deny", severity: "action", rule: "net.allowDomains.invalid",
-        reason: `net.allowDomains is not an array (type ${typeof cfg.allowDomains})`,
-      };
+  // `cfg` is held by reference and can be swapped post-construction; a scope
+  // rule the gate cannot evaluate must fail CLOSED, not throw mid-eval
+  // (`.some` on a non-array) or silently no-op (a falsy non-array).
+  if (!Array.isArray(cfg.allowDomains)) {
+    return {
+      outcome: "deny", severity: "action", rule: "net.allowDomains.invalid",
+      reason: `net.allowDomains is not an array (type ${typeof cfg.allowDomains})`,
+    };
+  }
+  if (cfg.allowDomains.includes("*")) {
+    if (cfg.allowDomains.length !== 1) {
+      return { outcome: "deny", severity: "action", rule: "net.allowDomains.invalid", reason: 'net.allowDomains "*" must be the only entry' };
     }
-    if (cfg.allowDomains.includes("*")) {
-      if (cfg.allowDomains.length !== 1) {
-        return { outcome: "deny", severity: "action", rule: "net.allowDomains.invalid", reason: 'net.allowDomains "*" must be the only entry' };
-      }
-      return null;
-    }
-    const allowed = cfg.allowDomains.some(d => host === d || host.endsWith("." + d));
-    if (!allowed) {
-      return { outcome: "deny", severity: "action", rule: "net.allowDomains", reason: `host ${host} not in allowDomains` };
-    }
+    return null;
+  }
+  const allowed = cfg.allowDomains.some(d => host === d || host.endsWith("." + d));
+  if (!allowed) {
+    return { outcome: "deny", severity: "action", rule: "net.allowDomains", reason: `host ${host} not in allowDomains` };
   }
 
   return null;

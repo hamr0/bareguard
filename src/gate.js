@@ -922,7 +922,6 @@ export class Gate {
         if (d.outcome === "deny") return d;
         also.push(d);
       }
-      if (!unset.length) return d5 ?? { outcome: "allow", severity: "action", rule: "default", reason: null };
       if (unset.length === 1 && !also.length) return unset[0];
       const parts = unset.map((u) => `${u.rule}: ${u.reason}`);
       for (const o of also) parts.push(`also asks ${o.rule}: ${o.reason}`);
