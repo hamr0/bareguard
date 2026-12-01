@@ -49,6 +49,9 @@ test("unit: multi-piece phrase and a list of units", async () => {
   assert.deepEqual(await reds(q({ unit: "US dollar" }, { gt: 400 }), [{ n: "from 450 US dollar (460 EUR)" }]), []);
   assert.deepEqual(await reds(q({ unit: "US dollar" }, { lt: 400 }), [{ n: "from 450 US dollar (460 EUR)" }]), ["#0:n:over"]);
   await bad({ unit: "US dollar" }, "450 dollar");
+  await bad({ unit: "US dollar" }, "450 US euro"); // only the first piece of the phrase matches
+  await bad({ unit: "US dollar" }, "450 US");
+  await bad({ unit: "kWh/100 km" }, "15 kWh/100 miles");
   await is({ unit: ["ft", "feet"] }, "2,717 feet", 2717);
   await bad({ unit: ["m", "ft"] }, "828 m (2,717 ft)"); // two units, two values
   await is({ unit: ["m", "ft"] }, "828 m (828 ft)", 828);
