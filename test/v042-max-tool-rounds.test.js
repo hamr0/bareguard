@@ -6,13 +6,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
-import { makeHumanChannel } from "./_helpers.js";
+import { makeHumanChannel, openAreas } from "./_helpers.js";
 
 test("maxToolRounds — halts after N non-llm records", async () => {
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: null },
     limits: { maxToolRounds: 3 },
-  });
+  }));
   await gate.init();
 
   await gate.record({ type: "bash", cmd: "ls" }, { costUsd: 0, tokens: 0 });
@@ -27,10 +27,10 @@ test("maxToolRounds — halts after N non-llm records", async () => {
 });
 
 test("maxToolRounds — llm records DO NOT tick the counter", async () => {
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: null },
     limits: { maxToolRounds: 2 },
-  });
+  }));
   await gate.init();
 
   // Three llm records — should not count toward toolRounds.
@@ -45,10 +45,10 @@ test("maxToolRounds — llm records DO NOT tick the counter", async () => {
 });
 
 test("maxToolRounds — mixed llm + tool records, only tool side ticks", async () => {
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: null },
     limits: { maxToolRounds: 2 },
-  });
+  }));
   await gate.init();
 
   // Two rounds of {llm, tool} — turns = 4, toolRounds = 2 → halts on next check
@@ -66,10 +66,10 @@ test("maxToolRounds — mixed llm + tool records, only tool side ticks", async (
 });
 
 test("maxToolRounds — default Infinity = no halt (opt-in)", async () => {
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: null },
     limits: { /* maxToolRounds not set */ },
-  });
+  }));
   await gate.init();
   for (let i = 0; i < 100; i++) {
     await gate.record({ type: "bash", cmd: "ls" }, { costUsd: 0, tokens: 0 });
@@ -82,11 +82,11 @@ test("maxToolRounds — halt routes through humanChannel like maxTurns", async (
   const channel = makeHumanChannel([
     { decision: "terminate", reason: "operator stopped" },
   ]);
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: null },
     limits: { maxToolRounds: 1 },
     humanChannel: channel,
-  });
+  }));
   await gate.init();
 
   await gate.record({ type: "bash", cmd: "ls" }, { costUsd: 0, tokens: 0 });
@@ -103,12 +103,12 @@ test("maxToolRounds — toolRounds rebuilt from audit on cold start", async (t) 
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath, budgetPath, runId } = uniquePaths(dir);
 
-  const gate1 = new Gate({
+  const gate1 = new Gate(openAreas({
     runId,
     audit:  { path: auditPath },
     budget: { sharedFile: budgetPath },
     limits: { maxToolRounds: 5 },
-  });
+  }));
   await gate1.init();
   await gate1.record({ type: "bash", cmd: "ls" }, { costUsd: 0, tokens: 0 });
   await gate1.record({ type: "llm",  model: "x" }, { costUsd: 0, tokens: 0 });
@@ -118,12 +118,12 @@ test("maxToolRounds — toolRounds rebuilt from audit on cold start", async (t) 
   const { promises: fsp } = await import("node:fs");
   await fsp.unlink(budgetPath);
 
-  const gate2 = new Gate({
+  const gate2 = new Gate(openAreas({
     runId,
     audit:  { path: auditPath },
     budget: { sharedFile: budgetPath },
     limits: { maxToolRounds: 5 },
-  });
+  }));
   await gate2.init();
   assert.equal(gate2.limits.toolRounds, 2, "rebuilt toolRounds excludes llm records");
   assert.equal(gate2.limits.turns, 3, "rebuilt turns counts all records (regression)");

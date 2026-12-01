@@ -1,14 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths, REAL_SLASH_TMP } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, REAL_SLASH_TMP, openAreas } from "./_helpers.js";
 
 test("eval order — first match wins across all 6 steps", async (t) => {
   const dir = await makeTmpDir();
   t.after(async () => cleanup(dir));
 
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: auditPath },
     bash:   { allow: ["git", "ls"], denyPatterns: [/sudo/] },
     fs:     { writeScope: [REAL_SLASH_TMP + "/agent"], readScope: [REAL_SLASH_TMP], deny: ["/etc/passwd"] },
@@ -25,7 +25,7 @@ test("eval order — first match wins across all 6 steps", async (t) => {
     },
     limits: { maxTurns: 100 },
     humanChannel: async () => ({ decision: "allow" }),
-  });
+  }));
   await gate.init();
 
   const cases = [
@@ -57,11 +57,11 @@ test("eval order — first match wins across all 6 steps", async (t) => {
 });
 
 test("eval order — askPatterns fire even on allowlisted tools (v0.5 §4)", async () => {
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     tools:   { allowlist: ["fetch"] },
     content: { askPatterns: [/\bdelete\b/i] },
     humanChannel: async () => ({ decision: "deny" }),
-  });
+  }));
   await gate.init();
   const dec = await gate.check({ type: "fetch", url: "https://x/delete-account" });
   // With askPatterns at step 4 BEFORE allowlist at step 5, ask must fire.
@@ -74,11 +74,11 @@ test("eval order — flags deny fires BEFORE the allowlist (floor supremacy)", a
   // memory.inject IS allowlisted, yet injectionRisk:high must deny — proving the
   // flags deny arm (step 2b) sits before the allowlist (step 5). If it sat after,
   // step 5 would allow first. This is "a memory may never relax the floor".
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     tools: { allowlist: ["memory.inject"] },
     flags: { injectionRisk: { high: "deny" } },
     humanChannel: async () => ({ decision: "allow" }), // must never be consulted
-  });
+  }));
   await gate.init();
   const dec = await gate.check({ type: "memory.inject", injectionRisk: "high", text: "x" });
   assert.equal(dec.outcome, "deny");
@@ -88,11 +88,11 @@ test("eval order — flags deny fires BEFORE the allowlist (floor supremacy)", a
 test("eval order — flags ask fires even on an allowlisted tool (step 4b)", async () => {
   // provenance:web on an allowlisted write must escalate to the human (step 4b,
   // before the allowlist). humanChannel denies → terminal deny, original rule.
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     tools: { allowlist: ["memory.write"] },
     flags: { provenance: { web: "ask" } },
     humanChannel: async () => ({ decision: "deny" }),
-  });
+  }));
   await gate.init();
   const dec = await gate.check({ type: "memory.write", provenance: "web", text: "x" });
   assert.equal(dec.outcome, "deny");
@@ -102,11 +102,11 @@ test("eval order — flags ask fires even on an allowlisted tool (step 4b)", asy
 test("eval order — an existing deny pattern still wins over a flag (no regression)", async () => {
   // content.denyPatterns (step 2) precedes flags ask (step 4b): a DROP TABLE in a
   // web-provenance write denies on content, not on the flag.
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     tools: { allowlist: ["memory.write"] },
     flags: { provenance: { web: "ask" } },
     humanChannel: async () => ({ decision: "allow" }),
-  });
+  }));
   await gate.init();
   const dec = await gate.check({ type: "memory.write", provenance: "web", text: "DROP TABLE users" });
   assert.equal(dec.outcome, "deny");
@@ -114,10 +114,10 @@ test("eval order — an existing deny pattern still wins over a flag (no regress
 });
 
 test("eval order — an unmapped/absent flag value is a no-op", async () => {
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     tools: { allowlist: ["memory.write"] },
     flags: { provenance: { web: "ask" }, injectionRisk: { high: "deny" } },
-  });
+  }));
   await gate.init();
   // provenance:human is not in the map, injectionRisk absent → falls through to allow.
   const dec = await gate.check({ type: "memory.write", provenance: "human", text: "x" });
@@ -130,11 +130,11 @@ test("eval order — a flag field with a hostile/non-primitive value can't throw
   // The lookup must NOT coerce it into a property key (which would throw) — it
   // skips non-primitive values and falls through. Decision is clean (no throw),
   // and fail-safe: the hostile value never matches a deny/ask mapping.
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     tools: { allowlist: ["memory.write"] },
     flags: { provenance: { web: "ask" }, injectionRisk: { high: "deny" } },
     humanChannel: async () => ({ decision: "deny" }),
-  });
+  }));
   await gate.init();
   const hostile = { toString() { throw new Error("boom"); }, [Symbol.toPrimitive]() { throw new Error("boom"); } };
   const dec = await gate.check({ type: "memory.write", provenance: hostile, injectionRisk: hostile, text: "x" });
@@ -142,22 +142,22 @@ test("eval order — a flag field with a hostile/non-primitive value can't throw
   assert.equal(dec.rule, "tools.allowlist");
 });
 
-test("eval order — default allow when allowlist unset and nothing else fires", async () => {
-  const gate = new Gate({
+test("eval order — an opened allowlist allows when nothing else fires", async () => {
+  const gate = new Gate(openAreas({
     bash: { allow: ["git", "ls"] },
-  });
+  }));
   await gate.init();
   const dec = await gate.check({ type: "fetch", url: "https://x.com" });
   assert.equal(dec.outcome, "allow");
-  assert.equal(dec.rule, "default");
+  assert.equal(dec.rule, "tools.allowlist");
 });
 
 test("severity field is present on every decision", async () => {
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     tools: { denylist: ["bad"] },
     budget: { maxCostUsd: 0.01 },
     humanChannel: async () => ({ decision: "deny" }),
-  });
+  }));
   await gate.init();
   const d1 = await gate.check({ type: "bad" });
   assert.equal(d1.severity, "action");

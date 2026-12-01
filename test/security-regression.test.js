@@ -6,12 +6,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths, REAL_ETC } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, REAL_ETC, openAreas } from "./_helpers.js";
 
 async function gateWith(t, cfg) {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({ audit: { path: auditPath }, ...cfg });
+  const gate = new Gate(openAreas({ audit: { path: auditPath }, ...cfg }));
   await gate.init();
   return gate;
 }

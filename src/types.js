@@ -90,6 +90,8 @@ export {};
  * @property {"destructive"|"super_destructive"} [classification]  Severity tier
  *   from `bash.classify` (harness §7.1); absent unless the classifier raised this
  *   ask. The humanChannel maps this → ceremony; it is NOT a security guarantee.
+ * @property {string[]} [unset]  Ruling #86: present only when this ask names one or more unset areas (`tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset`). `rule` is the first of them; ONE human `allow` covers every name listed here and in `also`.
+ * @property {string[]} [also]  Ruling #86: rules of other asks that coincide with an unset ask on the same action (`bash.classify`, `content.askPatterns`, `flags.<field>`, `rwx.ask`), folded into this one ask so an approval cannot skip them.
  * @property {2|3} [tier]  Numeric form of `classification` (2 = destructive,
  *   3 = super_destructive).
  * @property {string} [rwxLetters]  This gate's agent's full 3-char rwx grant
@@ -242,7 +244,10 @@ export {};
  *
  * @typedef {object} ToolsConfig
  * @property {string[]} [allowlist]  Scope-only: set + match → allow, set + miss
- *   → deny. Does not silence asks. An EMPTY array counts as set: `[]` is a scope
+ *   → deny. Does not silence asks. UNSET (`undefined`/`null`) is not open: the
+ *   action asks with rule `tools.allowlist.unset` (a deny when no humanChannel is
+ *   wired), except in rwx mode, which denies by absence on its own. `["*"]` opens
+ *   every tool on purpose. An EMPTY array counts as set: `[]` is a scope
  *   of nothing and denies every action. (Changed — breaking, v0.14.0: `[]`
  *   previously fell through to default allow. If you passed `[]` for allow-all,
  *   delete the key instead.) Only `undefined`/`null` leave scope unconfigured;
@@ -257,7 +262,11 @@ export {};
  * @typedef {object} BashConfig
  * @property {string[]} [allow]  Command prefixes. When set, any shell
  *   metacharacter (`; & | < > $ \` ( ) newline`) is denied — a prefix
- *   allowlist can't bound chaining.
+ *   allowlist can't bound chaining. UNSET asks with rule `bash.allow.unset` (a
+ *   deny when no humanChannel is wired). A SOLE `["*"]` opens bash on purpose
+ *   (any command, no metacharacter check; denyPatterns, content, flags and
+ *   classify still run); `"*"` mixed with other entries throws at construct and
+ *   denies `bash.allow.invalid`.
  * @property {RegExp[]} [denyPatterns]
  * @property {boolean} [classify]  When true, classify each `bash` command by
  *   severity (harness §7.1). Tiers 2–3 raise an askHuman event carrying
@@ -297,7 +306,12 @@ export {};
  * @typedef {object} NetConfig
  * @property {string[]} [allowDomains]   Host must equal or be a subdomain of an
  *   entry. This is the fail-closed control — prefer it when egress must be bounded.
- * @property {boolean} [denyPrivateIps]  Deny loopback / private / link-local
+ *   UNSET asks with rule `net.allowDomains.unset` (a deny when no humanChannel is
+ *   wired), in every mode including rwx. A SOLE `["*"]` opens any host on purpose;
+ *   `"*"` mixed with other entries throws at construct and denies
+ *   `net.allowDomains.invalid`.
+ * @property {boolean} [denyPrivateIps]  DEFAULT ON; only an explicit `false` turns
+ *   it off. Deny loopback / private / link-local
  *   (incl. cloud metadata 169.254.169.254), IPv4 and IPv6. Matches the URL's
  *   literal host only — it does NOT resolve DNS, so a hostname whose record
  *   points at a private address is not caught. Defense-in-depth, not an SSRF

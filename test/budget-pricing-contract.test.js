@@ -9,6 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
 import { Budget } from "../src/primitives/budget.js";
+import { openAreas } from "./_helpers.js";
 
 const phaseLines = (entries, phase) => entries.filter(e => e.phase === phase);
 
@@ -29,7 +30,7 @@ test("priced (and pricing-absent) rounds accrue cost normally — back-compat un
 });
 
 test("default (failClosedOnUnpriced off): an unpriced round emits a loud `unpriced` phase, never halts", async () => {
-  const gate = new Gate({ audit: { path: null }, budget: { maxCostUsd: 1.0 } });
+  const gate = new Gate(openAreas({ audit: { path: null }, budget: { maxCostUsd: 1.0 } }));
   await gate.init();
   await gate.record({ type: "llm" }, { costUsd: null, tokens: 50, pricing: "unpriced" });
   const unpricedLines = phaseLines(await gate.audit.readAll(), "unpriced");
@@ -40,7 +41,7 @@ test("default (failClosedOnUnpriced off): an unpriced round emits a loud `unpric
 });
 
 test("failClosedOnUnpriced + finite cap: check() halts after an unpriced round (rule budget.unpriced)", async () => {
-  const gate = new Gate({ audit: { path: null }, budget: { maxCostUsd: 1.0, failClosedOnUnpriced: true } });
+  const gate = new Gate(openAreas({ audit: { path: null }, budget: { maxCostUsd: 1.0, failClosedOnUnpriced: true } }));
   await gate.init();
   assert.equal((await gate.check({ type: "llm" })).outcome, "allow", "clean before any unpriced round");
   await gate.record({ type: "llm" }, { costUsd: null, tokens: 50, pricing: "unpriced" });
@@ -52,7 +53,7 @@ test("failClosedOnUnpriced + finite cap: check() halts after an unpriced round (
 });
 
 test("failClosedOnUnpriced is a no-op with NO finite cost cap (nothing to fail closed on)", async () => {
-  const gate = new Gate({ audit: { path: null }, budget: { failClosedOnUnpriced: true } }); // capUsd = Infinity
+  const gate = new Gate(openAreas({ audit: { path: null }, budget: { failClosedOnUnpriced: true } })); // capUsd = Infinity
   await gate.init();
   await gate.record({ type: "llm" }, { tokens: 50, pricing: "unpriced" });
   const dec = await gate.check({ type: "llm" });
@@ -60,7 +61,7 @@ test("failClosedOnUnpriced is a no-op with NO finite cost cap (nothing to fail c
 });
 
 test("per-round: a subsequent PRICED round clears the fail-closed halt (no run-wide wedge)", async () => {
-  const gate = new Gate({ audit: { path: null }, budget: { maxCostUsd: 5.0, failClosedOnUnpriced: true } });
+  const gate = new Gate(openAreas({ audit: { path: null }, budget: { maxCostUsd: 5.0, failClosedOnUnpriced: true } }));
   await gate.init();
   await gate.record({ type: "llm" }, { costUsd: null, tokens: 50, pricing: "unpriced" });
   assert.equal((await gate.check({ type: "llm" })).rule, "budget.unpriced", "halts while unpriced is current");
@@ -69,7 +70,7 @@ test("per-round: a subsequent PRICED round clears the fail-closed halt (no run-w
 });
 
 test("token cap STILL enforces across unpriced rounds (the wall is unaffected by unpricing)", async () => {
-  const gate = new Gate({ audit: { path: null }, budget: { maxTokens: 100 } });
+  const gate = new Gate(openAreas({ audit: { path: null }, budget: { maxTokens: 100 } }));
   await gate.init();
   await gate.record({ type: "llm" }, { tokens: 60, pricing: "unpriced" });
   await gate.record({ type: "llm" }, { tokens: 60, pricing: "unpriced" }); // 120 >= 100

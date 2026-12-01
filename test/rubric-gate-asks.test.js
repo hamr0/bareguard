@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Gate, createRubric, checkStep, rubricSha } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, openAreas } from "./_helpers.js";
 
 // Live-ask races and spec-controlled map keys (docs/product/rubric-prd.md §6 live accept, §7).
 
@@ -17,7 +17,7 @@ async function mk(t, extra = {}) {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath, runId } = uniquePaths(dir);
   const boot = async (e = {}) => {
-    const g = new Gate({ audit: { path: auditPath }, runId, rubric: cfg, ...extra, ...e });
+    const g = new Gate(openAreas({ audit: { path: auditPath }, runId, rubric: cfg, ...extra, ...e }));
     await g.init();
     return g;
   };
@@ -78,14 +78,14 @@ test("L4: 3 concurrent checks for one green raise ONE ask, write ONE rubric_acce
   // A call slow to start (loaded CI) may arrive after the accept landed: it then re-evaluates to
   // allow/default (the accept is seen, no second ask). Either way: all allow, one ask, one accept line.
   for (const d of ds) assert.equal(d.outcome, "allow");
-  for (const d of ds) assert.ok(["humanChannel.allow", "default"].includes(d.rule), d.rule);
+  for (const d of ds) assert.ok(["humanChannel.allow", "tools.allowlist"].includes(d.rule), d.rule);
   assert.ok(ds.some((d) => d.rule === "humanChannel.allow"), "the asker got the human's allow");
   assert.equal(lines(auditPath).filter((l) => l.phase === "rubric_accept").length, 1);
   assert.equal((await g.check(adv(A))).outcome, "allow");
   assert.equal(asks, 1);
 });
 
-test("L4: a late joiner (starts after the accept landed) re-evaluates to allow/default: no new ask, no second accept line", async (t) => {
+test("L4: a late joiner (starts after the accept landed) re-evaluates to a plain allow: no new ask, no second accept line", async (t) => {
   let asks = 0;
   const { boot, auditPath } = await mk(t, { humanChannel: async () => { asks++; return { decision: "allow" }; } });
   const g = await boot();
@@ -93,7 +93,7 @@ test("L4: a late joiner (starts after the accept landed) re-evaluates to allow/d
   const first = await g.check(adv(A));
   assert.deepEqual([first.outcome, first.rule], ["allow", "humanChannel.allow"]);
   const late = await g.check(adv(A));
-  assert.deepEqual([late.outcome, late.rule], ["allow", "default"]);
+  assert.deepEqual([late.outcome, late.rule], ["allow", "tools.allowlist"]);
   assert.equal(asks, 1);
   assert.equal(lines(auditPath).filter((l) => l.phase === "rubric_accept").length, 1);
 });
@@ -147,7 +147,7 @@ test("L5: gate.checkStep (and a cold rebuild from the audit) keep first-write-wi
     const spec = seedSpec(id);
     const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
     const { auditPath, runId } = uniquePaths(dir);
-    const boot = async () => { const g = new Gate({ audit: { path: auditPath }, runId, rubric: { spec, sha256: rubricSha(spec), advanceOn: ["done"] } }); await g.init(); return g; };
+    const boot = async () => { const g = new Gate(openAreas({ audit: { path: auditPath }, runId, rubric: { spec, sha256: rubricSha(spec), advanceOn: ["done"] } })); await g.init(); return g; };
     const g = await boot();
     assert.equal((await g.checkStep("a", "t", { measurements: meas(id, 5, 5) })).verdict, "green", id);
     const r = await g.checkStep("a", "t", { measurements: meas(id, 50, 100) });

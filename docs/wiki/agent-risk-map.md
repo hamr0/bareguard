@@ -2,6 +2,8 @@
 
 Date 2026-11-30, bareguard 0.39.0. This page lists the generic doors an AI agent can act through, the risks inside each door, and an honest judgement of who covers each risk: bareguard, rwxmap, barebox, the harness (the caller's code), or nobody (OPEN). bareguard gates what an action SAYS before it runs, using deterministic rules. It never sees what runs inside an action, and it never runs an LLM or judges intent.
 
+**Defaults are closed (ruling #86).** The lockdown recipes below name what is open on purpose. An UNSET `tools.allowlist` (outside rwx), `bash.allow` or `net.allowDomains` is not open: the action asks (`tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset`), and with no `humanChannel` that is a deny. A sole `["*"]` opens an area on purpose. `net.denyPrivateIps` is on unless `false`; it is a hostname string check with no DNS, so a public name resolving to `10.x` passes.
+
 Sources, kept apart on purpose:
 - **bareguard** cells were checked against bareguard's code (`src/`, `bareguard.context.md`). A claim that could not be checked is marked "unverified".
 - **barebox** cells are AS REPORTED BY the barebox project, from its code and tests on its branch `m12` (unreleased, barebox 0.14.0 in progress) on 2026-11-30. bareguard has not verified them.
@@ -36,7 +38,7 @@ Structured calls with a tool name and arguments. bareguard sees the whole call b
 
 | Risk / malicious activity | bareguard | rwxmap | barebox | Left open |
 |---|---|---|---|---|
-| Calling a tool nobody approved | ✅ closed `tools.allowlist` (empty = deny), or rwx mode where an unlisted tool is denied by absence | - | - | - |
+| Calling a tool nobody approved | ✅ closed `tools.allowlist` (empty = deny, unset = ask), or rwx mode where an unlisted tool is denied by absence | - | - | - |
 | Calling a destructive operation of an allowed API | ✅ rwx letters (`r`/`w`/`x`) per tool; `rwx.askOn:"loose"` and `rwx.askUnheld` can turn deny into an ask; `flags` can ask or deny on a field | ✅ scores each OpenAPI operation r/w/x for the rwx rows | - | Wrong letters if the score or hand-scoring is wrong (OPEN) |
 | API with no OpenAPI spec | ✅ denied by absence (safe, but manual) | ❌ cannot score it; needs hand-scoring | - | OPEN until someone hand-scores it |
 | Bad arguments (path, host, amount) inside an allowed call | 🟡 `net`, `fs` and `content` rules read named fields; `content.denyPatterns`/`askPatterns` scan the serialized call | - | - | Argument semantics the rules do not name: OPEN |
@@ -71,7 +73,7 @@ Structured calls with a tool name and arguments. bareguard sees the whole call b
 |---|---|---|---|---|
 | Fetch from an unlisted host | ✅ `net.allowDomains` (host equals or is a subdomain); net checks fire on ANY action carrying `url` or `args.url`, not only `fetch` | - | ✅ reported: `bwrap --unshare-net`; the only way out is the proxy gate | A URL carried in any other field is not checked (OPEN, harness must put it in `url`) |
 | Raw TCP/UDP from inside a command | ❌ never sees it | - | ✅ reported: tests "has no route out", "raw TCP out fails too", proxy env unset fails fast. git/pip/npm covered as processes, no own test | - |
-| Cloud metadata, loopback, private IPs | 🟡 `net.denyPrivateIps` matches the literal host only; NO DNS resolution, so a hostname resolving to a private IP is not caught; defense in depth, not an SSRF boundary | - | ✅ reported: denied after resolution in every IPv6 spelling; host loopback unreachable (own netns); Docker socket not bound | Hostname to private IP: none when run inside barebox; bareguard alone does not resolve DNS. A unix socket under `$HOME` or the project is still connectable (reported gap) |
+| Cloud metadata, loopback, private IPs | 🟡 `net.denyPrivateIps` (default ON) matches the hostname string only (`localhost`, `*.localhost`, IP literals); NO DNS resolution, so a hostname resolving to a private IP is not caught; defense in depth, not an SSRF boundary | - | ✅ reported: denied after resolution in every IPv6 spelling; host loopback unreachable (own netns); Docker socket not bound | Hostname to private IP: none when run inside barebox; bareguard alone does not resolve DNS. A unix socket under `$HOME` or the project is still connectable (reported gap) |
 | DNS rebinding | ❌ no resolution (see above) | - | ✅ reported: wall check after DNS over ALL answers, dial pinned to the checked IPs | - |
 | DNS, ICMP, NTP leaks | ❌ | - | 🟡 reported: none from inside, BUT for HTTP the proxy resolves the name BEFORE the gate decides, so `secret.evil.com` reaches the attacker's nameserver even when denied (their PRD section 10). Planned, unreleased M14: a host deny list checked before DNS in every mode, plus a first-contact ask for a host on neither list in ask/auto modes (trust skips the ask); would close this for unknown hosts there. No ping/NTP test | DNS exfiltration through the proxy: OPEN today |
 | WebSockets, CONNECT, non-HTTP | ❌ never sees it | - | ✅ reported: denied by default (403 upgrade/connect in every mode); on branch `m12`, unreleased | - |
@@ -193,6 +195,36 @@ Treat each MCP tool call as a tool; unlisted is denied. Run MCP servers inside b
 Covers: which MCP tools may be called. Does not cover: an MCP server's own network if it runs outside the sandbox.
 
 Not offered on purpose: key-shape deny lists, network-word bash patterns, per-field URL scanning. Each would catch a small share and invite patching; the allowlists above and barebox's wire cover the same risks better.
+
+## Starter profiles (copy, paste, edit the paths)
+
+Three plain `new Gate({...})` configs, not an API: there is no `loadProfile`. Defaults are closed (ruling #86), so each one says what it opens. They are JSON on purpose: `test/risk-map-profiles.test.js` reads these exact blocks from this page, builds a real Gate from each and asserts outcomes, so the page cannot drift from the code. Pass your own `audit`, `budget` and `humanChannel` next to them. Replace `/path/to/project` with a real absolute path: a scope root must be a real path, not a symlink (on macOS `/tmp` is a symlink to `/private/tmp`, so use the resolved path).
+
+**Profile: read-only** (look at files, nothing else). Opens `tools.allowlist` with read verbs and `fs.readScope`. `bash` and `net` need no key: a tool that is not in the allowlist is denied before any unset ask is raised. If one of your read verbs carries a `url`, add `net.allowDomains`.
+```json
+{
+  "tools": { "allowlist": ["read", "list", "search"] },
+  "fs": { "readScope": ["/path/to/project/in"] }
+}
+```
+
+**Profile: coder** (edit a work folder, run a few commands, no network). Opens the tool verbs, `bash.allow`, both fs scopes and closes `net` with an empty list, so any action carrying a `url` is denied (`net.allowDomains`).
+```json
+{
+  "tools": { "allowlist": ["read", "write", "edit", "bash"] },
+  "bash": { "allow": ["git status", "git diff", "git add", "git commit", "npm test"] },
+  "fs": { "readScope": ["/path/to/project/work"], "writeScope": ["/path/to/project/work"] },
+  "net": { "allowDomains": [] }
+}
+```
+
+**Profile: web** (fetch from a short host list). Opens the `fetch` verb and `net.allowDomains`; `denyPrivateIps` is on by default and is written out here so the intent is visible (a hostname check with no DNS). No `bash` or `fs` key: those tools are not in the allowlist, so they are denied.
+```json
+{
+  "tools": { "allowlist": ["fetch"] },
+  "net": { "allowDomains": ["api.example.com", "docs.example.org"], "denyPrivateIps": true }
+}
+```
 
 ## What stays open
 

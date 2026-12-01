@@ -14,7 +14,7 @@ import path from "node:path";
 import os from "node:os";
 import { Gate } from "../src/index.js";
 import { fsCheck } from "../src/primitives/fs.js";
-import { makeTmpDir, cleanup, uniquePaths } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, openAreas } from "./_helpers.js";
 
 // Control `os.homedir()` directly rather than via an env var: `os.homedir()`
 // is platform-specific about WHICH env var it reads (POSIX: `HOME`; Windows:
@@ -94,7 +94,7 @@ test.after(async () => { await cleanup(ROOT); });
 async function gateWith(t, cfg) {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({ audit: { path: auditPath }, ...cfg });
+  const gate = new Gate(openAreas({ audit: { path: auditPath }, ...cfg }));
   await gate.init();
   return gate;
 }
@@ -272,7 +272,7 @@ test("fs: symlink escape — lexically inside scope, resolves outside it, denies
 
 test("fs: a symlinked scope ROOT THROWS at construct (0.19.2 — was: alias silently honored)", async (t) => {
   if (skipIfNoSymlinks(t)) return;
-  assert.throws(() => new Gate({ fs: { readScope: [path.join(F, "legit-root-link")] } }), /fs\.readScope\[0\].*symlink.*real \(resolved\) path/);
+  assert.throws(() => new Gate(openAreas({ fs: { readScope: [path.join(F, "legit-root-link")] } })), /fs\.readScope\[0\].*symlink.*real \(resolved\) path/);
 });
 
 test("fs: dangling symlink as the write target denies", async (t) => {
@@ -378,14 +378,14 @@ test("fs: a native (backslash-separated) value from realpathSync still matches a
 
 test("fs: '~user' form is refused at construct time (not silently literal)", async () => {
   assert.throws(
-    () => new Gate({ fs: { deny: ["~root/.ssh"] } }),
+    () => new Gate(openAreas({ fs: { deny: ["~root/.ssh"] } })),
     /~user.*not supported|not supported.*~user/i,
   );
 });
 
 test("fs: a relative fs.deny entry is refused at construct time", async () => {
   assert.throws(
-    () => new Gate({ fs: { deny: [".ssh"] } }),
+    () => new Gate(openAreas({ fs: { deny: [".ssh"] } })),
     /must be absolute/,
   );
 });
@@ -396,7 +396,7 @@ test("fs: a relative fs.deny entry is refused at construct time", async () => {
 
 test("fs.deny with a non-string element throws at construct time", async () => {
   assert.throws(
-    () => new Gate({ fs: { deny: [123], readScope: [SCOPE] } }),
+    () => new Gate(openAreas({ fs: { deny: [123], readScope: [SCOPE] } })),
     /fs\.deny\[0\]/,
   );
 });
@@ -435,7 +435,7 @@ test("fs: a symlinked ancestor of a not-yet-created scope root THROWS at constru
   const aliasParent = path.join(F, "alias-parent-for-fresh-root");
   await fsp.symlink(realParent, aliasParent, "dir");
   const freshRoot = path.join(aliasParent, "not-created-yet");
-  assert.throws(() => new Gate({ fs: { writeScope: [freshRoot] } }), /fs\.writeScope\[0\].*symlink/);
+  assert.throws(() => new Gate(openAreas({ fs: { writeScope: [freshRoot] } })), /fs\.writeScope\[0\].*symlink/);
 });
 
 test("fs: a scope root swapped for a symlink AFTER construct denies (fs.readScope.symlinkRoot), not silently retargeted", async (t) => {

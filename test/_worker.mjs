@@ -13,15 +13,16 @@
 // Stdout: one JSONL per significant event (start/halt/complete).
 
 import { Gate } from "../src/index.js";
+import { openAreas } from "./_helpers.js";
 
 const tickCost = +(process.env.WORKER_TICK_COST ?? 0.01);
 const ticks    = +(process.env.WORKER_TICKS    ?? 10);
 const label    = process.env.WORKER_LABEL ?? "worker";
 
-const gate = new Gate({
+const gate = new Gate(openAreas({
   // path/budget/parent picked up from env
   budget: { /* cap inherited from shared file */ },
-});
+}));
 await gate.init();
 
 let spent = 0, lastDecision = null;

@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths, makeHumanChannel } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, makeHumanChannel, openAreas } from "./_helpers.js";
 
 // ────────────────────────────────────────────────────────────────────────
 // B1: halt events carry the action being checked (not null)
@@ -14,11 +14,11 @@ test("halt event — event.action is the action being checked (with caller _ctx)
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath, budgetPath } = uniquePaths(dir);
   const channel = makeHumanChannel([{ decision: "terminate", reason: "stop" }]);
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: auditPath },
     budget: { maxCostUsd: 0.10, sharedFile: budgetPath },
     humanChannel: channel,
-  });
+  }));
   await gate.init();
   await gate.record({ type: "x" }, { costUsd: 0.15, tokens: 0 });
 
@@ -46,7 +46,7 @@ test("ask event still carries action (regression check)", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
   const channel = makeHumanChannel([{ decision: "allow", reason: "ok" }]);
-  const gate = new Gate({ audit: { path: auditPath }, humanChannel: channel });
+  const gate = new Gate(openAreas({ audit: { path: auditPath }, humanChannel: channel }));
   await gate.init();
 
   const action = { type: "fetch", url: "https://api/delete-acct", _ctx: { tenant: "t1" } };
@@ -62,7 +62,7 @@ test("ask event still carries action (regression check)", async (t) => {
 // ────────────────────────────────────────────────────────────────────────
 
 test("fileless audit — audit.path:null collects entries in memory, no fs writes", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   assert.equal(gate.audit.fileless, true);
   assert.equal(gate.audit.filePath, null);
@@ -82,10 +82,10 @@ test("fileless audit — audit.path:null collects entries in memory, no fs write
 });
 
 test("fileless audit — humanChannel test idiom (deny-lambda) works", async () => {
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit: { path: null },
     humanChannel: async () => ({ decision: "deny", reason: "test denial" }),
-  });
+  }));
   await gate.init();
   // content.askPatterns fires on "delete" → ask → human denies
   const dec = await gate.check({ type: "fetch", url: "https://api/delete-acct" });
@@ -94,7 +94,7 @@ test("fileless audit — humanChannel test idiom (deny-lambda) works", async () 
 });
 
 test("fileless audit — haltContext reconstructs from in-memory entries", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   await gate.record({ type: "x" }, { costUsd: 0.10, tokens: 100 });
   await gate.record({ type: "y" }, { costUsd: 0.20, tokens: 200 });
@@ -108,10 +108,10 @@ test("fileless audit — haltContext reconstructs from in-memory entries", async
 // ────────────────────────────────────────────────────────────────────────
 
 test("strict budget — halts pre-flight when projection exceeds cap (≥3 samples)", async () => {
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: null },
     budget: { maxCostUsd: 1.00, strict: true },
-  });
+  }));
   await gate.init();
   // 3 records of $0.30 each → spent=0.90, avg=0.30 → spent+avg=1.20 > 1.00 → halt
   await gate.record({ type: "x" }, { costUsd: 0.30, tokens: 0 });
@@ -126,10 +126,10 @@ test("strict budget — halts pre-flight when projection exceeds cap (≥3 sampl
 });
 
 test("strict budget — soft (no halt) when fewer than 3 samples (cold start)", async () => {
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: null },
     budget: { maxCostUsd: 1.00, strict: true },
-  });
+  }));
   await gate.init();
   // 2 records — strict has insufficient samples; only post-fact >= cap halt fires
   await gate.record({ type: "x" }, { costUsd: 0.30, tokens: 0 });
@@ -140,10 +140,10 @@ test("strict budget — soft (no halt) when fewer than 3 samples (cold start)", 
 });
 
 test("strict budget — opt-out by default (no halt with samples below post-fact cap)", async () => {
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: null },
     budget: { maxCostUsd: 1.00 }, // strict NOT set
-  });
+  }));
   await gate.init();
   await gate.record({ type: "x" }, { costUsd: 0.30, tokens: 0 });
   await gate.record({ type: "x" }, { costUsd: 0.30, tokens: 0 });
@@ -154,10 +154,10 @@ test("strict budget — opt-out by default (no halt with samples below post-fact
 });
 
 test("strict budget — token dimension also enforced", async () => {
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: null },
     budget: { maxTokens: 1000, strict: true },
-  });
+  }));
   await gate.init();
   // 3 records of 300 tokens → spent=900, avg=300 → spent+avg=1200 > 1000 → halt
   await gate.record({ type: "x" }, { costUsd: 0, tokens: 300 });
@@ -174,11 +174,11 @@ test("strict budget — topup re-evaluates and clears the projection halt", asyn
   const channel = makeHumanChannel([
     { decision: "topup", newCap: 5.00, reason: "operator approved" },
   ]);
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: null },
     budget: { maxCostUsd: 1.00, strict: true },
     humanChannel: channel,
-  });
+  }));
   await gate.init();
   await gate.record({ type: "x" }, { costUsd: 0.30, tokens: 0 });
   await gate.record({ type: "x" }, { costUsd: 0.30, tokens: 0 });
@@ -212,7 +212,7 @@ test("BAREGUARD_AUDIT_PATH env var honored when audit.path is undefined", async 
   });
 
   // audit: {} — config.audit exists but `path` is not in it; env should win.
-  const gate = new Gate({ audit: {} });
+  const gate = new Gate(openAreas({ audit: {} }));
   await gate.init();
   assert.equal(gate.audit.fileless, false, "audit:{} is NOT fileless (env path wins)");
   assert.equal(gate.audit.filePath, auditPath, "env-var path is used");

@@ -16,9 +16,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
+import { openAreas } from "./_helpers.js";
 
 test("aid: a secret-shaped caller-supplied aid is redacted, not written raw", async () => {
-  const gate = new Gate({ audit: { path: null } }); // default secrets config (key/pattern redaction ON)
+  const gate = new Gate(openAreas({ audit: { path: null } })); // default secrets config (key/pattern redaction ON)
   await gate.init();
   await gate.record({ type: "tool" }, { costUsd: 0.01 }, { aid: "Bearer sk-liveSECRETtoken1234567890" });
   const [line] = await gate.audit.readAll();
@@ -27,7 +28,7 @@ test("aid: a secret-shaped caller-supplied aid is redacted, not written raw", as
 });
 
 test("aid: a NORMAL generated aid survives redaction byte-identical (the OQ4 join is not broken)", async () => {
-  const gate = new Gate({ audit: { path: null } }); // default secrets config (key/pattern redaction ON)
+  const gate = new Gate(openAreas({ audit: { path: null } })); // default secrets config (key/pattern redaction ON)
   await gate.init();
   const decision = await gate.check({ type: "tool" });
   await gate.record({ type: "tool" }, { costUsd: 0.01 }, { aid: decision.aid });

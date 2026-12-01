@@ -85,6 +85,7 @@ function gateForChat(chatId, isOwner) {
   return new Gate({
     runId: chatId,
     budget: { maxCostUsd: isOwner ? 50 : 1 },     // per-principal cap
+    tools:  { allowlist: ["*"] },                 // say what is open: unset asks (ruling #86)
     humanChannel: async (event) => {
       // event.action._ctx routes the prompt to the right user (Recipe 5)
       return await promptUser(event.action._ctx.chatId, event);
@@ -120,6 +121,8 @@ import { Gate } from "bareguard";
 
 const gate = new Gate({
   audit: { path: null },                                  // in-memory only
+  tools: { allowlist: ["*"] },                            // closed defaults: say what is open,
+  net:   { allowDomains: ["*"] },                         // or the ask below is the unset one
   humanChannel: async () => ({ decision: "deny" }),       // or "allow" for happy-path
 });
 await gate.init();
@@ -159,8 +162,9 @@ const { Gate }                                          = require("bareguard");
 const gate = new Gate({
   // Cleaner than maxTurns: rounds * 2 — counts only non-"llm" records (v0.4.2):
   limits: { maxToolRounds: 30 },
+  tools:  { allowlist: ["shell_exec", "shell_read"] },   // the tool NAMES wireGate passes; unset asks
   bash:   { allow: ["git", "ls"] },
-  fs:     { readScope: ["/tmp"], writeScope: ["/tmp"] },
+  fs:     { readScope: ["/path/to/project"], writeScope: ["/path/to/project"] },  // a real path, not a symlink (macOS /tmp is one)
   humanChannel: yourHumanChannel,
 });
 await gate.init();
@@ -226,6 +230,7 @@ function stickyApprovals(humanChannel, {
 }
 
 const gate = new Gate({
+  tools: { allowlist: ["*"] },            // an unset area would be a cached ask too; say what is open
   humanChannel: stickyApprovals(myActualHumanChannel, { ttlMs: 30 * 60 * 1000 }),
 });
 ```

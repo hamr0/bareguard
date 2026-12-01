@@ -9,12 +9,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate, redact } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths, REAL_ETC } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, REAL_ETC, openAreas } from "./_helpers.js";
 
 async function gateWith(t, cfg) {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({ audit: { path: auditPath }, ...cfg });
+  const gate = new Gate(openAreas({ audit: { path: auditPath }, ...cfg }));
   await gate.init();
   return gate;
 }
@@ -67,11 +67,11 @@ test("redact — a non-global pattern still masks ALL matches on a line", async 
 });
 
 test("audit auto-redaction masks every secret on a line (non-global pattern)", async (t) => {
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:   { path: null },
     secrets: { patterns: [/sk-[a-z0-9]+/] }, // non-global
     content: { denyPatterns: [], askPatterns: [] },
-  });
+  }));
   await gate.init();
   await gate.check({ type: "fetch", url: "http://x", body: "sk-first0001 and sk-second02" });
   const line = JSON.stringify(gate.audit.entries.find(e => e.phase === "gate"));

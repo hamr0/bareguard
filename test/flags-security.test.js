@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
 import { flagsDenyCheck, flagsAskCheck } from "../src/primitives/flags.js";
+import { openAreas } from "./_helpers.js";
 
 // ---------------------------------------------------------------------------
 // flags — security invariants (grounded by a /security pass, 2026-06-14, then
@@ -64,12 +65,12 @@ test("flags: own-key lookup still honors a legitimately configured value (no ove
 
 test("flags: floor supremacy through the real Gate — flagged inject denied despite allowlist", async () => {
   // End-to-end: the no-grant + before-allowlist properties compose in the Gate.
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit: { path: null },
     tools: { allowlist: ["memory.write"] },
     flags: { injectionRisk: { high: "deny" } },
     humanChannel: async () => ({ decision: "allow" }), // must never be consulted
-  });
+  }));
   await gate.init();
   const d = await gate.check({ type: "memory.write", injectionRisk: "high", text: "x" });
   assert.equal(d.outcome, "deny");
@@ -87,12 +88,12 @@ test("flags: floor supremacy through the real Gate — flagged inject denied des
 
 test("flags: type-keyed ask fires on every action of that type, even allowlisted", async () => {
   const seen = [];
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit: { path: null },
     bash: { allow: ["ls", "echo"] },        // bash IS allowlisted...
     flags: { type: { bash: "ask" } },        // ...and STILL asks (4b before allowlist 5)
     humanChannel: async (event) => { seen.push(event); return { decision: "allow" }; },
-  });
+  }));
   await gate.init();
 
   const d = await gate.check({ type: "bash", args: { command: "ls" }, _ctx: { chatId: "chat1" } });
@@ -107,11 +108,11 @@ test("flags: type-keyed ask fires on every action of that type, even allowlisted
 
 test("flags: type-keyed ask — deny reply blocks; non-configured type does not fire", async () => {
   const seen = [];
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit: { path: null },
     flags: { type: { bash: "ask" } },
     humanChannel: async (event) => { seen.push(event); return { decision: "deny" }; },
-  });
+  }));
   await gate.init();
 
   const denied = await gate.check({ type: "bash", args: { command: "echo hi" } });

@@ -6,11 +6,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { Gate } from "../src/index.js";
-import { makeHumanChannel, makeTmpDir, cleanup, uniquePaths } from "./_helpers.js";
+import { makeHumanChannel, makeTmpDir, cleanup, uniquePaths, openAreas } from "./_helpers.js";
 
 const PURE = { denyPatterns: [], askPatterns: [] };
 const bytesOf = (v) => Buffer.byteLength(JSON.stringify(v), "utf8");
-const fresh = async (extra = {}) => { const g = new Gate({ audit: { path: null }, ...extra }); await g.init(); return g; };
+const fresh = async (extra = {}) => { const g = new Gate(openAreas({ audit: { path: null }, ...extra })); await g.init(); return g; };
 const lines = async (g, phase) => (await g.audit.readAll()).filter((l) => l.phase === phase);
 const fileLines = async (p) => (await readFile(p, "utf8")).split("\n").filter(Boolean).map((l) => ({ raw: l, row: JSON.parse(l) }));
 
@@ -110,7 +110,7 @@ test("annotate_dropped under concurrency: one row per trigger value (1, 257, 513
   const dir = await makeTmpDir();
   try {
     const { auditPath } = uniquePaths(dir);
-    const fileGate = new Gate({ audit: { path: auditPath }, content: PURE });
+    const fileGate = new Gate(openAreas({ audit: { path: auditPath }, content: PURE }));
     await fileGate.init();
     for (const [mode, g] of [["fileless", await fresh()], ["file", fileGate]]) {
       for (let i = 0; i < 256; i++) await g.annotate({ surface: true, verdict: `${mode}-fill${i}` });
@@ -142,7 +142,7 @@ test("annotate_dropped reaches the real file as a small intact line; a full buff
   try {
     const { auditPath } = uniquePaths(dir);
     const channel = makeHumanChannel([{ decision: "allow" }]);
-    const g = new Gate({ audit: { path: auditPath }, content: PURE, flags: { needsReview: { yes: "ask" } }, humanChannel: channel });
+    const g = new Gate(openAreas({ audit: { path: auditPath }, content: PURE, flags: { needsReview: { yes: "ask" } }, humanChannel: channel }));
     await g.init();
     for (let i = 0; i < 260; i++) await g.annotate({ surface: true, verdict: `r${i}` });
     const dropLines = (await fileLines(auditPath)).filter((l) => l.row.phase === "annotate_dropped");
@@ -263,7 +263,7 @@ test("line bound: id/rid/agent stay ON DISK when redaction expands the line (sou
     // /Q+/ is absent from every KEY, so redaction expands only VALUES. note passes the
     // source bound (<1000) and the 5 KB url is dropped there; redaction then expands
     // `note` and `where` past the line cap, forcing the line bound to run on the meta.
-    const gate = new Gate({ audit: { path: auditPath }, secrets: { patterns: [/Q/] } });
+    const gate = new Gate(openAreas({ audit: { path: auditPath }, secrets: { patterns: [/Q/] } }));
     await gate.init();
     const meta = { id: "f-31", rid: "run-8", agent: "scout", note: "Q".repeat(100), url: "https://e.example/" + "u".repeat(5000) };
     await gate.annotate({ surface: true, verdict: "broke", where: "Q".repeat(250), meta });
@@ -288,7 +288,7 @@ test("line bound: a legal meta that only redaction pushed past 1000 loses its ex
   const dir = await makeTmpDir();
   try {
     const { auditPath } = uniquePaths(dir);
-    const gate = new Gate({ audit: { path: auditPath }, secrets: { patterns: [/Q/] } });
+    const gate = new Gate(openAreas({ audit: { path: auditPath }, secrets: { patterns: [/Q/] } }));
     await gate.init();
     const meta = { field: "price", stated: 300, returned: 400, note: "Q".repeat(300) };
     await gate.annotate({ surface: true, verdict: "broke", where: "Q".repeat(250), meta });
@@ -307,7 +307,7 @@ test("line bound: a meta of only-big keys ends as markers on the line, and every
   const dir = await makeTmpDir();
   try {
     const { auditPath } = uniquePaths(dir);
-    const gate = new Gate({ audit: { path: auditPath }, secrets: { patterns: [/Q/] } });
+    const gate = new Gate(openAreas({ audit: { path: auditPath }, secrets: { patterns: [/Q/] } }));
     await gate.init();
     // CJK: 3 bytes per UTF-16 unit - the byte count, not the unit count, must be bounded.
     await gate.annotate({ surface: true, verdict: "危".repeat(80), where: "危".repeat(300), meta: { a: "Q".repeat(200), b: "Q".repeat(200), c: "危".repeat(200) } });
@@ -324,7 +324,7 @@ test("regression: a 6 KB url in `action` on check/record lines still clips; rid,
   const dir = await makeTmpDir();
   try {
     const { auditPath } = uniquePaths(dir);
-    const gate = new Gate({ audit: { path: auditPath }, content: PURE });
+    const gate = new Gate(openAreas({ audit: { path: auditPath }, content: PURE }));
     await gate.init();
     const action = { type: "fetch", tool: "browse", rid: "run-5", url: "https://e.example/" + "z".repeat(6000) };
     const d = await gate.check(action);

@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, openAreas } from "./_helpers.js";
 
 function makeClock(start = Date.parse("2026-05-01T00:00:00Z")) {
   let now = start;
@@ -18,7 +18,7 @@ test("spawn-rate: default cap 10 — 11th spawn denies", async (t) => {
   const { auditPath } = uniquePaths(dir);
   const clock = makeClock();
 
-  const gate = new Gate({ audit: { path: auditPath }, _clock: clock });
+  const gate = new Gate(openAreas({ audit: { path: auditPath }, _clock: clock }));
   await gate.init();
 
   for (let i = 0; i < 10; i++) {
@@ -38,11 +38,11 @@ test("spawn-rate: fileless mode enforces the cap from in-memory entries (no fail
   // Regression: in fileless mode the rate context carries `entries`, not a path;
   // spawn-rate must count from them rather than silently counting 0 (fail-open).
   const clock = makeClock();
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: null }, // fileless / in-memory
     spawn:  { ratePerMinute: 3 },
     _clock: clock,
-  });
+  }));
   await gate.init();
 
   for (let i = 0; i < 3; i++) {
@@ -62,11 +62,11 @@ test("spawn-rate: per-family — parent + child share one counter via shared aud
   const clock = makeClock();
 
   // Parent emits 5 spawns.
-  const parent = new Gate({
+  const parent = new Gate(openAreas({
     audit:  { path: auditPath },
     spawn:  { ratePerMinute: 10 },
     _clock: clock,
-  });
+  }));
   await parent.init();
   for (let i = 0; i < 5; i++) {
     const dec = await parent.check({ type: "spawn", args: { agent: "child" } });
@@ -75,14 +75,14 @@ test("spawn-rate: per-family — parent + child share one counter via shared aud
   }
 
   // Child gate inherits the audit path (same family). Emits 5 more.
-  const child = new Gate({
+  const child = new Gate(openAreas({
     audit:        { path: auditPath },     // same file = same family
     parentRunId:  parent.runId,
     rootRunId:    parent.rootRunId,
     spawnDepth:   1,
     spawn:        { ratePerMinute: 10 },
     _clock:       clock,
-  });
+  }));
   await child.init();
   for (let i = 0; i < 5; i++) {
     const dec = await child.check({ type: "spawn", args: { agent: "grand" } });
@@ -101,12 +101,12 @@ test("spawn-rate: composes with limits.maxChildren — concurrency cap denies fi
   const { auditPath } = uniquePaths(dir);
   const clock = makeClock();
 
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: auditPath },
     limits: { maxChildren: 3 },
     spawn:  { ratePerMinute: 100 },     // wide-open rate, narrow children
     _clock: clock,
-  });
+  }));
   await gate.init();
 
   // 3 spawns are recorded so the limits counter actually increments.
@@ -129,11 +129,11 @@ test("spawn-rate: window slide — emit cap, wait 61s, next emit allows", async 
   const { auditPath } = uniquePaths(dir);
   const clock = makeClock();
 
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: auditPath },
     spawn:  { ratePerMinute: 4 },
     _clock: clock,
-  });
+  }));
   await gate.init();
 
   for (let i = 0; i < 4; i++) {
@@ -155,11 +155,11 @@ test("spawn-rate: post-cap deny records don't extend the ban window (I4)", async
   const { auditPath } = uniquePaths(dir);
   const clock = makeClock();
 
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit: { path: auditPath },
     spawn: { ratePerMinute: 1 },
     _clock: clock,
-  });
+  }));
   await gate.init();
 
   // t=0: one allow (at cap)
@@ -183,11 +183,11 @@ test("spawn-rate: defer actions don't count toward spawn cap", async (t) => {
   const { auditPath } = uniquePaths(dir);
   const clock = makeClock();
 
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit:  { path: auditPath },
     spawn:  { ratePerMinute: 2 },
     _clock: clock,
-  });
+  }));
   await gate.init();
 
   for (let i = 0; i < 5; i++) {

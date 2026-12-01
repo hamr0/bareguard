@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate, classifyCommand, INTERPRETER_PATTERNS } from "../src/index.js";
-import { makeHumanChannel } from "./_helpers.js";
+import { makeHumanChannel, openAreas } from "./_helpers.js";
 
 // ─── unit: classifyCommand (pure) ──────────────────────────────────────────
 
@@ -228,7 +228,7 @@ test("classify unit — BG-3: INTERPRETER_PATTERNS is frozen (read-only introspe
 
 test("classify gate — super_destructive raises a tier-3 askHuman event", async () => {
   const channel = makeHumanChannel([{ decision: "deny" }]);
-  const gate = new Gate({ bash: { classify: true }, humanChannel: channel });
+  const gate = new Gate(openAreas({ bash: { classify: true }, humanChannel: channel }));
   await gate.init();
   const dec = await gate.check({ type: "bash", cmd: "dd of=/dev/sda bs=1M" });
   assert.equal(dec.outcome, "deny");
@@ -243,7 +243,7 @@ test("classify gate — super_destructive raises a tier-3 askHuman event", async
 
 test("classify gate — destructive raises a tier-2 ask; humanChannel allows", async () => {
   const channel = makeHumanChannel([{ decision: "allow", reason: "operator ok" }]);
-  const gate = new Gate({ bash: { classify: true }, humanChannel: channel });
+  const gate = new Gate(openAreas({ bash: { classify: true }, humanChannel: channel }));
   await gate.init();
   const dec = await gate.check({ type: "bash", cmd: "rm report.txt" });
   assert.equal(dec.outcome, "allow");
@@ -253,14 +253,14 @@ test("classify gate — destructive raises a tier-2 ask; humanChannel allows", a
 
 test("classify gate — humanChannel maps tier → ceremony (deny 3, allow 2)", async () => {
   const channel = async (ev) => ({ decision: ev.tier >= 3 ? "deny" : "allow" });
-  const gate = new Gate({ bash: { classify: true }, humanChannel: channel });
+  const gate = new Gate(openAreas({ bash: { classify: true }, humanChannel: channel }));
   await gate.init();
   assert.equal((await gate.check({ type: "bash", cmd: "dd of=/dev/sda" })).outcome, "deny");
   assert.equal((await gate.check({ type: "bash", cmd: "rm note.txt" })).outcome, "allow");
 });
 
 test("classify gate — opt-in: OFF by default, the same command is allowed", async () => {
-  const gate = new Gate({});
+  const gate = new Gate(openAreas({}));
   await gate.init();
   // dd of=/dev/sda isn't caught by the default content deny floor, and classify
   // is off → it falls through to allow. (Turning classify on is what tiers it.)
@@ -270,7 +270,7 @@ test("classify gate — opt-in: OFF by default, the same command is allowed", as
 
 test("classify gate — deny floor still wins over classify (rm -rf / → deny, human never reached)", async () => {
   const channel = makeHumanChannel([{ decision: "allow" }]);
-  const gate = new Gate({ bash: { classify: true }, humanChannel: channel });
+  const gate = new Gate(openAreas({ bash: { classify: true }, humanChannel: channel }));
   await gate.init();
   const dec = await gate.check({ type: "bash", cmd: "rm -rf /" });
   assert.equal(dec.outcome, "deny");
@@ -280,7 +280,7 @@ test("classify gate — deny floor still wins over classify (rm -rf / → deny, 
 
 test("classify gate — safe command raises no event", async () => {
   const channel = makeHumanChannel([]);
-  const gate = new Gate({ bash: { classify: true }, humanChannel: channel });
+  const gate = new Gate(openAreas({ bash: { classify: true }, humanChannel: channel }));
   await gate.init();
   const dec = await gate.check({ type: "bash", cmd: "ls -la" });
   assert.equal(dec.outcome, "allow");
@@ -289,7 +289,7 @@ test("classify gate — safe command raises no event", async () => {
 
 test("classify gate — a non-classify ask carries no classification/tier (event unchanged)", async () => {
   const channel = makeHumanChannel([{ decision: "allow" }]);
-  const gate = new Gate({ humanChannel: channel });
+  const gate = new Gate(openAreas({ humanChannel: channel }));
   await gate.init();
   const dec = await gate.check({ type: "fetch", url: "https://api.x/remove/1" });
   assert.equal(dec.outcome, "allow");
@@ -301,10 +301,10 @@ test("classify gate — a non-classify ask carries no classification/tier (event
 
 test("classify gate — extra* and reclassify flow through the gate", async () => {
   const channel = makeHumanChannel([{ decision: "deny" }]);
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     bash: { classify: true, extraSuperDestructive: [/\bcompanyctl\s+wipe\b/] },
     humanChannel: channel,
-  });
+  }));
   await gate.init();
   const dec = await gate.check({ type: "bash", cmd: "companyctl wipe prod" });
   assert.equal(dec.outcome, "deny");

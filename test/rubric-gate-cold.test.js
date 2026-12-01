@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Gate, rubricSha } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths, makeHumanChannel } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, makeHumanChannel, openAreas } from "./_helpers.js";
 
 // Cold start: gate state that ENFORCES a limit is rebuilt from the audit, like the budget.
 // A resume never resets a count (docs/product/rubric-prd.md §7, §12 2026-10-07 #18).
@@ -27,7 +27,7 @@ async function setup(t) {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath, runId } = uniquePaths(dir);
   const boot = async (extra = {}) => {
-    const g = new Gate({ audit: { path: auditPath }, runId, rubric: cfgFor(), ...extra });
+    const g = new Gate(openAreas({ audit: { path: auditPath }, runId, rubric: cfgFor(), ...extra }));
     await g.init();
     return g;
   };
@@ -125,7 +125,7 @@ test("a re-sign (new rubricSha) on the same run starts with clean state; a diffe
   const resigned = { ...SPEC, goal: "g v2" };
   const b = await boot({ rubric: cfgFor(resigned) });
   assert.equal((await b.check(advance(g, "resume"))).rule, "rubric.unminted", "old sha's verdicts are not the new rubric's");
-  const fresh = new Gate({ audit: { path: auditPath }, rubric: cfgFor() }); // random runId: documented fresh start
+  const fresh = new Gate(openAreas({ audit: { path: auditPath }, rubric: cfgFor() })); // random runId: documented fresh start
   await fresh.init();
   assert.equal((await fresh.check(advance(g, "resume"))).rule, "rubric.unminted");
 });
@@ -138,7 +138,7 @@ test("COLD START survives a line the audit bound cut down (state carriers are mu
   for (let i = 0; i < 60; i++) out["f" + i] = "x".repeat(300);
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath, runId } = uniquePaths(dir);
-  const boot = async () => { const g = new Gate({ audit: { path: auditPath }, runId, rubric: cfgFor(spec) }); await g.init(); return g; };
+  const boot = async () => { const g = new Gate(openAreas({ audit: { path: auditPath }, runId, rubric: cfgFor(spec) })); await g.init(); return g; };
   const a = await boot();
   await a.checkStep("big", out);
   await a.checkStep("big", out);

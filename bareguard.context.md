@@ -48,7 +48,7 @@ One entry point:
 | Deny destructive command patterns | `bash.denyPatterns: [/sudo/, /rm\s+-rf/]` |
 | Tier shell commands by severity → map to ceremony | `bash.classify: true` — classifies each command `safe`/`destructive`/`super_destructive` (Linux/macOS/Windows); tiers 2–3 raise the ask with `event.classification` + `event.tier`; the `humanChannel` maps severity → ceremony (PIN, 2-key, auto-deny). Best-effort/defeatable, **not** a sandbox. Tune via `extraDestructive` / `extraSuperDestructive` / `reclassify` |
 | Restrict file paths the agent can read/write | `fs.readScope`, `fs.writeScope`, `fs.deny` |
-| Egress allowlist / private-IP block | `net.allowDomains`, `net.denyPrivateIps: true` — gates any action carrying `url`/`args.url`, not just `type: "fetch"` (see note 15) |
+| Egress allowlist / private-IP block | `net.allowDomains` (unset asks `net.allowDomains.unset`; `["*"]` opens), `net.denyPrivateIps` (default ON; only `false` turns it off) — gates any action carrying `url`/`args.url`, not just `type: "fetch"` (see note 15) |
 | Share budget across parent + child processes | `budget.sharedFile: "/path/budget.json"` (uses `proper-lockfile`) |
 | Reconstruct family tree from audit | one file at `$XDG_STATE_HOME/bareguard/<root-run-id>.jsonl`; grep `parent_run_id` |
 | Keep secrets out of the audit log | **Default-on (BG-1):** keys `apiKey`/`api_key`/`authorization` + `Bearer …`/`sk-…` values are blanked on every audit line with no config. Extend with `secrets.keys: ["X-Api-Key", "*_token"]`; add value rules with `secrets.envVars: ["ANTHROPIC_API_KEY"]` / `secrets.patterns: [/sk-[A-Za-z0-9]{40,}/]`; opt out with `secrets.redactKeys: false` |
@@ -73,6 +73,7 @@ import { Gate } from "bareguard";
 const gate = new Gate({
   tools: { allowlist: ["bash", "read", "fetch"] },
   bash:  { allow: ["git", "ls"], denyPatterns: [/sudo/, /rm\s+-rf/] },
+  net:   { allowDomains: ["api.example.com"] },   // say it, or url actions ask (net.allowDomains.unset)
   budget: { maxCostUsd: 5.00, maxTokens: 100_000 },
   humanChannel: async (event) => {
     // Your UX: TUI, Slack, web button, PIN — bareguard knows none of it.
@@ -146,7 +147,7 @@ const gate = new Gate({
 Parent and children share one budget file via `proper-lockfile`.
 
 ```javascript
-// Parent
+// Parent (say what is open too: tools.allowlist / bash.allow / net.allowDomains, see Closed defaults)
 const gate = new Gate({
   budget: { maxCostUsd: 5.00, sharedFile: "/run/agent/budget.json" },
   limits: { maxChildren: 4, maxDepth: 3 },
@@ -256,21 +257,24 @@ THE 6 STEPS (first match wins; all action severity unless noted)
         bash.denyPatterns / bash.allow (when action.type === "bash")
         fs.deny / fs.readScope / fs.writeScope (when read/write/edit; order:
           fs.deny → .unset → lexical miss → .symlinkRoot → .danglingSymlink/.resolveError → .symlinkEscape → fs.deny.resolved)
-        net.allowDomains / net.denyPrivateIps (when fetch)
+        net.allowDomains / net.denyPrivateIps (when the action carries url/args.url)
+        UNSET bash.allow / net.allowDomains do not return here: the ask is held, a later deny wins,
+          and it is raised with step 5's unset ask (ONE ask) BEFORE step 4 — see "Closed defaults" below
         limits.maxChildren / limits.maxDepth (when spawn)
         tools.denyArgPatterns (any tool with matching args)
   4. content.askPatterns            → askHuman  (fires even on allowlisted tools)
   4b. flags ask                     → askHuman  (action[field] value maps to "ask", e.g. provenance:"web")
   5. tools.allowlist enforcement    → set+match: allow; set+miss: deny (rule: tools.allowlist.exclusive)
+                                      UNSET asks (tools.allowlist.unset); see "Closed defaults" below
      (set to [] = scope of nothing = deny all; a non-array denies via tools.allowlist.invalid;
-      only an ABSENT/null key skips this step)
+      an ABSENT/null key asks tools.allowlist.unset, except in rwx mode)
      — OR, if `rwx` config is present, rwx mode runs in this SAME slot instead
        (mutually exclusive with tools.allowlist/bash.allow/bash.classify, §23.2):
        an unlisted tool/command/agent denies rwx.unlisted, a listed-but-insufficient
        letter denies rwx.denied, an unmatchable rwx config denies rwx.invalid, and a
        joined/chained bash command not listed verbatim denies rwx.joined. See
        [rwx mode](#rwx-mode-operator-tagged-capability-letters-23) below.
-  6. default                        → allow
+  6. default                        → allow (only reached when nothing above decided)
 
 AFTER THE 6 STEPS (only when a `rubric` is configured; deny-only, Law 9)
   R. rubric advance rules           → deny  (rubric.invalid on every action; for an action whose
@@ -288,6 +292,19 @@ still fire first: e.g. an rwx-held `bash` command matching a *universal*
 
 Universal denies first (1-2b-3), universal asks second (4-4b), capability scope third (5), default last (6). Allowlist is **scope-only** — does not silence asks (this is a v0.5 amendment to v0.4's original spec). **`flags` reads a named field's value directly** (`action.provenance` / `action.injectionRisk`), never `JSON.stringify` — so an adopter passes a structured verdict, not text. Both arms sit before the allowlist, so a flagged action is gated even when its `type` is allowlisted (floor supremacy). Rule id is `flags.<field>` (e.g. `flags.injectionRisk`).
 
+### Closed defaults: unset asks, `["*"]` opens (ruling #86)
+
+Say what is open, or the action asks. Unset `tools.allowlist` (outside rwx), `bash.allow` and `net.allowDomains` raise an ask with rule `tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset`; with no `humanChannel` an ask is a deny, and a human `{decision:"allow"}` lets that one action through. A sole `["*"]` opens an area on purpose (`bash.allow: ["*"]` also skips the shell-metacharacter check; `"*"` mixed with other entries throws at construct and denies `<key>.invalid`). `net.denyPrivateIps` is ON by default and only `false` turns it off; it is a hostname string check with no DNS (covers `localhost`, `*.localhost`, a trailing dot, and private/loopback/link-local IP literals), so a public name that resolves to `10.x` still passes; use a DNS-aware wall like barebox for that. `fs` is unchanged (unset = deny `fs.*.unset`). In rwx mode the tools rule is skipped (rwx denies by absence) but the net rule applies, so rwx users set `net` too.
+
+```javascript
+// budget-only gate, everything open on purpose
+new Gate({ budget: { maxCostUsd: 5 },
+  tools: { allowlist: ["*"] }, bash: { allow: ["*"] },
+  net: { allowDomains: ["*"], denyPrivateIps: false } });
+```
+
+**`gate.allows()` and the three unset asks.** `allows()` treats an ask as allowed (released behaviour) EXCEPT these three: it returns `false`, so `filterTools` hides the tool and a directory-grep `canRead` prunes the file instead of reading it with nobody asked. The quiet failure mode of an un-migrated harness is an empty tool menu or an empty grep; `check()` of the same action names the rule. A deny anywhere wins over a held unset ask. An action gets ONE ask: it names every unset area (`event.unset`) and folds in a coinciding `bash.classify` tier, `content`/`flags` ask or rwx ask (`event.also`, plus the `classification`/`tier` fields), so one `allow` cannot skip a question. A humanChannel that answers `terminate` ends the run on the first unset action.
+
 ## Halt vs deny
 
 | Scenario | Severity | What the runner does |
@@ -300,6 +317,7 @@ Universal denies first (1-2b-3), universal asks second (4-4b), capability scope 
 | `bash.denyPatterns` (e.g., `sudo`) | action | return error to LLM, continue loop |
 | `fs.deny`, `fs.readScope`, `fs.writeScope` | action | return error to LLM, continue loop |
 | `net.allowDomains`, `net.denyPrivateIps` | action | return error to LLM, continue loop |
+| `tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset` (area not said; with no `humanChannel` a deny) | action | after humanChannel resolves: terminal allow or deny; the ask names every unset area (`event.unset` / `event.also`) |
 | `tools.allowlist.exclusive` (not in scope) | action | return error to LLM, continue loop |
 | `tools.denyArgPatterns` | action | return error to LLM, continue loop |
 | `rwx.unlisted` (tool/command/agent not in the rwx maps) | action | return error to LLM, continue loop |
@@ -1025,7 +1043,7 @@ These are deliberately NOT in bareguard. Don't look for them — build them or u
 12. **`limits.maxTurns` counts every `gate.record` call, not "LLM rounds".** One LLM record + one tool record per round means 1 round = 2 turns. For a "tool-calling-rounds" budget use **`limits.maxToolRounds: N`** (v0.4.2) — sibling halt counter that ticks only on records where `action.type !== "llm"`. Name your LLM records `type: "llm"` to opt in.
 13. **bash / fs / net primitives accept either flat or nested action shape** (v0.4.1). `{type: "bash", cmd}` and `{type: "bash", args: {cmd | command}}` both work; same for fs (`path`) and net (`url`). Flat wins when both are set. Makes wireGate-style `{type, args, _ctx}` adapters compose without a translation layer.
 14. **`fs` is deny-by-default and symlink-resolved (0.19.0, BREAKING — see CHANGELOG).** `fs.readScope`/`fs.writeScope` are unset-or-`[]` = deny everything for that action kind; there is no more "unconfigured = no opinion" for `read`/`write`/`edit`. A folder listed only in `writeScope` is not readable (no crossover either direction) — list it in both to grant both. `fs.deny` is an optional extra layer *inside* whatever the scopes already allow; a malformed `fs.deny`/`readScope`/`writeScope` (bad shape or element) denies via the matching released `fs.<key>.invalid` rule. Entries accept absolute paths or `~`/`~/x` (expanded once via `os.homedir()` at construct); `~user`, relative, empty, and non-string entries throw at construct. Agent-supplied paths are NEVER canonicalized by the gate — missing (`action.path`/`action.args.path` both absent or `null`), non-string, empty, `~`-prefixed, or relative all deny outright via one rule, `fs.invalidPath` (the reason string says which); canonicalize before you pass a path in if your caller might send one relative to a cwd. Symlink/resolved-path checking is ON by default with **no opt-out**: `.`/`..` segments are collapsed AND every symlink on the walk (the checked path, and every scope/deny root, resolved fresh on every call) is followed via `realpath` — root-aware on Windows (a drive letter or UNC share terminates the walk, not just `/`) — a symlink *inside* an allowed scope that points outside it now denies (`<scope>.symlinkEscape`), a dangling symlink anywhere on the walk denies (`<scope>.danglingSymlink`), and a genuine symlink cycle denies (`<scope>.resolveError`, ELOOP). A brand-new file/dir that doesn't exist yet still checks cleanly (nearest-existing-ancestor + tail). Costs ~100–150µs/check for an existing target with one shallow (depth ~4) scope root, ~300–360µs at root depth ~13, ~550–650µs with 20 roots (measured, machine-dependent, N=5000, single-threaded Linux dev box; pre-0.19.2 it was ~75–150 / ~230–300 / ~75–100µs). Cost grows with scope roots × path depth: every check lstat-walks every component of every root in the relevant scope, uncached by design so a swap is caught. (Pre-0.19's lexical-only check was ~1–2µs; the ~75–80µs not-yet-created figure predates 0.19.2 and is unre-measured.) **Scope roots must not be symlinks (0.19.2, BREAKING security fix):** a `readScope`/`writeScope` entry that is a symlink, is dangling, or has a symlink in ANY path component throws at `Gate` construction (list the real resolved path — the error names it); every check re-verifies all roots of the relevant scope and denies `<scope>.symlinkRoot` (`fs.readScope.symlinkRoot` / `fs.writeScope.symlinkRoot`) if one has since become a symlink, including on a direct `fsCheck()` call. The re-verification is check-time only: a root swapped between an allowed `check()` and the harness's actual write is not caught — closing that window (e.g. `openat`/`O_NOFOLLOW`, or writing in a dir the agent can't modify) is the harness's job. Previously a symlinked root was realpath'd, silently moving the scope to the link's target. A scope entry that doesn't exist yet (no symlink above it) is unchanged. `fs.deny` roots are exempt (a moved deny root only narrows). **macOS:** `os.tmpdir()` (`/var`->`/private/var`), `/tmp` and `/etc` are symlinks — use `fs.realpathSync(...)` for scope roots.
-15. **`net.denyPrivateIps` is hostname-based, not post-DNS.** It blocks IPv4 private/loopback/link-local (incl. cloud-metadata `169.254.169.254` and `0.0.0.0`), IPv6 loopback/ULA/link-local (brackets stripped), and IPv4-mapped IPv6. It does NOT resolve DNS, so a public hostname that resolves to a private address (DNS rebinding) is not caught — resolve-then-check upstream if that's in your threat model. Pair with `net.allowDomains` for a positive egress allowlist. **`net` gates on URL PRESENCE, not on `action.type` (fixed 0.18.0; a security fix — see CHANGELOG).** `netCheck` runs on any action carrying `action.url` or `action.args.url` (present, not null/undefined), whatever the action's `type` string is — it is NOT limited to `type === "fetch"`. Through 0.17.0 it was gated on the literal string `action.type === "fetch"`, so rwx web-call shapes like `fetch.get`/`fetch.post` (§23.13 #3), `<vendor>.<operationId>` (§23.12), and a runtime spec-less `<host>.<METHOD> <path>` key (§23.21) all skipped `net` entirely — an allowDomains/denyPrivateIps bypass. **Harness contract:** put the URL you will actually fetch in `url` (or `args.url`); a URL carried in any other field is not checked. A `{type:"fetch"}` with no url anywhere is still a no-op.
+15. **`net.denyPrivateIps` is hostname-based, not post-DNS.** It blocks `localhost`, `*.localhost` (one trailing dot tolerated), IPv4 private/loopback/link-local (incl. cloud-metadata `169.254.169.254` and `0.0.0.0`), IPv6 loopback/ULA/link-local (brackets stripped), and IPv4-mapped IPv6. It does NOT resolve DNS, so a public hostname that resolves to a private address (DNS rebinding) is not caught — resolve-then-check upstream if that's in your threat model. Pair with `net.allowDomains` for a positive egress allowlist. **`net` gates on URL PRESENCE, not on `action.type` (fixed 0.18.0; a security fix — see CHANGELOG).** `netCheck` runs on any action carrying `action.url` or `action.args.url` (present, not null/undefined), whatever the action's `type` string is — it is NOT limited to `type === "fetch"`. Through 0.17.0 it was gated on the literal string `action.type === "fetch"`, so rwx web-call shapes like `fetch.get`/`fetch.post` (§23.13 #3), `<vendor>.<operationId>` (§23.12), and a runtime spec-less `<host>.<METHOD> <path>` key (§23.21) all skipped `net` entirely — an allowDomains/denyPrivateIps bypass. **Harness contract:** put the URL you will actually fetch in `url` (or `args.url`); a URL carried in any other field is not checked. A `{type:"fetch"}` with no url anywhere is still a no-op.
 16. **`bash.allow` fails closed on shell metacharacters** (v0.4.5). When `bash.allow` is set, any command containing `;`, `|`, `&`, `$`, `` ` ``, `(`, `)`, `<`, `>`, or a newline is **denied** (rule `bash.allow.shellMeta`) — a prefix allowlist can't bound what runs after a chain/pipe/substitution. This also denies legitimate pipes like `git log | head`. If you need chaining, don't rely on `bash.allow` as the boundary — use `content.denyPatterns` (which scans the whole command) or `bash.denyPatterns`. **A `bash.allow` prefix now matches only on a word boundary** (fixed in 0.19.1, gap predated 0.19.0): `allow: ["git status"]` matches `"git status"` and `"git status -s"` (next char is a space or tab) but not `"git statuses-are-fine"` or `"git statusx"` — previously a plain `cmd.startsWith(prefix)` admitted any command sharing the same leading bytes. The boundary is ASCII space/tab only, not any Unicode whitespace: `allow: ["ls"]` must not admit `"ls /etc"` (NBSP) — the shell only splits words on space/tab, and newline/CR are already denied upstream by the shellMeta check. A prefix already authored with a trailing space (e.g. `"git "`) carries its own boundary and is unaffected. **An empty-string or whitespace-only `bash.allow` element is invalid config (0.19.1, BREAKING)**, not a wildcard: `allow: [""]` used to allow every command (`"".startsWith` is always true) — it now throws at `Gate` construction, or denies `bash.allow.invalid` at runtime for a direct `bashCheck()` call / a post-construction `cfg` swap. Scoped to `bash.allow` only; other string-array keys (`tools.allowlist`, `net.allowDomains`, etc.) still accept `""`, since it's inert for each of them.
 17. **Audit auto-redacts on every line — DEFAULT-ON (BG-1)**, not just when `secrets` is configured. Key-aware redaction (`apiKey`/`api_key`/`authorization` + `Bearer …`/`sk-…`) runs with zero config; `secrets.envVars`/`patterns`/`keys` layer on top; `secrets.redactKeys: false` disables the default-on backstop. The gate redacts `action`, `result`, `reason`, `where`, and `meta` at write time. Eval runs on the *unredacted* action (matching is never weakened) and the redactor is non-mutating (the caller's object is untouched); only the persisted log is masked. Don't pre-redact before `check()`/`record()` — it's redundant and would weaken policy matching.
 18. **rwx's `spawn` gets no automatic letter.** §23.9 rejects tagging every `spawn` call `x` by default (it would make every agent with helpers read as dangerous), but that does NOT exempt `spawn` from deny-by-absence — an untagged `spawn` in rwx mode denies `rwx.unlisted` like any other tool. Add it to `rwx.tools` explicitly.
@@ -1035,6 +1053,8 @@ These are deliberately NOT in bareguard. Don't look for them — build them or u
 22. **A tool that walks a directory must check every path it touches.** The gate sees only the action you hand it: a grep/glob/find gated as one `{type:"read", path:<root>}` passes when `<root>` is in `fs.readScope`, and the tool then reads every file under it, including paths under `fs.deny` or outside a scope via a nested symlink. Those reads are never checked, and closing that check-to-use gap is the harness's job. Any tool that expands one checked action into many reads/writes should call `await gate.allows({ type: "read", tool: <same tool id>, path: <absolute path> })` per directory BEFORE descending (false: prune the subtree) and per file BEFORE reading (false: skip it). `allows()` is a pure query (no audit line, no budget delta, no humanChannel call) that runs the full rule chain, so `readScope`, `fs.deny`, symlink resolution and `fs.invalidPath` all apply per path (paths must be absolute; the gate never canonicalizes). Limit: `allows()` returns true for anything that is not a deny, so an action that would ASK counts as allowed. `fs` rules never ask, but a `content`/`flags` ask would not be enforced by this pattern. Cost: each call does the realpath/lstat walk described in #14, so total cost grows with the number of paths checked times scope roots times depth; pruning at directories keeps it bounded.
 
 ## Recipes
+
+Each recipe shows the keys it is about. Under the closed defaults a gate that leaves `tools.allowlist`, `bash.allow` or `net.allowDomains` unset asks on the matching actions (a deny with no `humanChannel`), so add the openers from [Closed defaults](#closed-defaults-unset-asks--opens-ruling-86) for the areas the agent really uses.
 
 ### Recipe 1: Wrap an existing executor with `gate.run`
 

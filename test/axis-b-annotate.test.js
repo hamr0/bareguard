@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { Gate, routeAnnotation } from "../src/index.js";
-import { makeHumanChannel, makeTmpDir, cleanup, uniquePaths } from "./_helpers.js";
+import { makeHumanChannel, makeTmpDir, cleanup, uniquePaths, openAreas } from "./_helpers.js";
 
 // pure-allow content (disable shipped safe-default patterns) + a structured flag
 // to raise a CONTROLLED ask, so we observe only Axis-B behavior.
@@ -18,7 +18,7 @@ const asks = (action = {}) => ({ type: "book", needsReview: "yes", ...action });
 // §8.2.4 #1 — annotate() buffers, and the next HITL check() carries the facts.
 test("annotate() buffers; the next ask check() carries the fact in its event", async () => {
   const channel = makeHumanChannel([{ decision: "allow" }]);
-  const gate = new Gate({ audit: { path: null }, content: PURE, flags: ASKFLAG, humanChannel: channel });
+  const gate = new Gate(openAreas({ audit: { path: null }, content: PURE, flags: ASKFLAG, humanChannel: channel }));
   await gate.init();
   await gate.annotate({ surface: true, verdict: "broke", where: "you said under €300; the booking is €400" });
   const decision = await gate.check(asks());
@@ -54,8 +54,8 @@ test("reversibility comes from the action's type (operator config), never the fa
   // reversible → treated irreversible → surfaces even under relaxed. The fact's own
   // field is ignored; if it weren't, relaxed would have suppressed it.
   const ch1 = makeHumanChannel([{ decision: "allow" }]);
-  const g1 = new Gate({ audit: { path: null }, content: PURE, flags: ASKFLAG, humanChannel: ch1,
-    axisB: { reversibleEscalation: "relaxed", reversible: [] } });
+  const g1 = new Gate(openAreas({ audit: { path: null }, content: PURE, flags: ASKFLAG, humanChannel: ch1,
+    axisB: { reversibleEscalation: "relaxed", reversible: [] } }));
   await g1.init();
   await g1.annotate({ surface: true, reversible: true, where: "x" });
   await g1.check(asks({ type: "book" }));
@@ -64,8 +64,8 @@ test("reversibility comes from the action's type (operator config), never the fa
   // (b) same relaxed knob, but the ACTION's type IS declared reversible → log-only,
   // not attached. Proves the action drove the routing, not the fact.
   const ch2 = makeHumanChannel([{ decision: "allow" }]);
-  const g2 = new Gate({ audit: { path: null }, content: PURE, flags: ASKFLAG, humanChannel: ch2,
-    axisB: { reversibleEscalation: "relaxed", reversible: ["recall"] } });
+  const g2 = new Gate(openAreas({ audit: { path: null }, content: PURE, flags: ASKFLAG, humanChannel: ch2,
+    axisB: { reversibleEscalation: "relaxed", reversible: ["recall"] } }));
   await g2.init();
   await g2.annotate({ surface: true, where: "x" });
   await g2.check(asks({ type: "recall" }));
@@ -74,7 +74,7 @@ test("reversibility comes from the action's type (operator config), never the fa
 
 // §8.2.4 #4 — facts hit the audit line AND are returned for agent feedback.
 test("annotate audits the fact (sink 1) and drainAnnotations returns it (sink 2)", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   await gate.annotate({ surface: true, verdict: "broke", where: "w", meta: { field: "price" } });
   const lines = (await gate.audit.readAll()).filter((l) => l.phase === "annotate");
@@ -92,7 +92,7 @@ test("annotate audits the fact (sink 1) and drainAnnotations returns it (sink 2)
 // §8.2.4 #5 — no annotate() ⇒ byte-identical decision path (additive).
 test("no annotate() ⇒ the event has no annotations key (no regression)", async () => {
   const channel = makeHumanChannel([{ decision: "allow" }]);
-  const gate = new Gate({ audit: { path: null }, content: PURE, flags: ASKFLAG, humanChannel: channel });
+  const gate = new Gate(openAreas({ audit: { path: null }, content: PURE, flags: ASKFLAG, humanChannel: channel }));
   await gate.init();
   const decision = await gate.check(asks());
   assert.equal(decision.outcome, "allow");
@@ -103,8 +103,8 @@ test("no annotate() ⇒ the event has no annotations key (no regression)", async
 test("knob default is strict; B never creates an interrupt on a reversible path", async () => {
   // default knob (omitted) is strict → reversible broke rides the ask.
   const chS = makeHumanChannel([{ decision: "allow" }]);
-  const gS = new Gate({ audit: { path: null }, content: PURE, flags: ASKFLAG, humanChannel: chS,
-    axisB: { reversible: ["recall"] } });
+  const gS = new Gate(openAreas({ audit: { path: null }, content: PURE, flags: ASKFLAG, humanChannel: chS,
+    axisB: { reversible: ["recall"] } }));
   await gS.init();
   await gS.annotate({ surface: true, where: "x" });
   await gS.check(asks({ type: "recall" }));
@@ -112,8 +112,8 @@ test("knob default is strict; B never creates an interrupt on a reversible path"
 
   // B never CREATES a stop: a reversible action with no floor ask → no human call.
   const chN = makeHumanChannel([]); // throws if ever called
-  const gN = new Gate({ audit: { path: null }, content: PURE, humanChannel: chN,
-    axisB: { reversibleEscalation: "relaxed", reversible: ["recall"] } });
+  const gN = new Gate(openAreas({ audit: { path: null }, content: PURE, humanChannel: chN,
+    axisB: { reversibleEscalation: "relaxed", reversible: ["recall"] } }));
   await gN.init();
   await gN.annotate({ surface: true, where: "x" });
   const dN = await gN.check({ type: "recall" }); // allowed, no floor ask
@@ -123,7 +123,7 @@ test("knob default is strict; B never creates an interrupt on a reversible path"
 
 // §8.2.4 #7 — B never auto-rejects: worst case is HITL, never a B-authored deny.
 test("annotate never turns an allow into a deny (B never blocks alone)", async () => {
-  const gate = new Gate({ audit: { path: null }, content: PURE });
+  const gate = new Gate(openAreas({ audit: { path: null }, content: PURE }));
   await gate.init();
   await gate.annotate({ surface: true, verdict: "broke", where: "bad booking" });
   const d = await gate.check({ type: "anything" });
@@ -133,7 +133,7 @@ test("annotate never turns an allow into a deny (B never blocks alone)", async (
 
 // Security: the annotate audit line must not persist raw secrets in where/meta.
 test("annotate audit line redacts secrets in where/meta (redaction is audit-only)", async () => {
-  const gate = new Gate({ audit: { path: null }, secrets: { patterns: [/sk-[A-Za-z0-9]+/] } });
+  const gate = new Gate(openAreas({ audit: { path: null }, secrets: { patterns: [/sk-[A-Za-z0-9]+/] } }));
   await gate.init();
   await gate.annotate({ surface: true, where: "reply leaked sk-ABC123", meta: { token: "sk-XYZ789" } });
   const line = (await gate.audit.readAll()).find((l) => l.phase === "annotate");
@@ -146,7 +146,7 @@ test("annotate audit line redacts secrets in where/meta (redaction is audit-only
 
 // Security: oversized fields are bounded so the annotate audit line stays atomic.
 test("annotate bounds oversized verdict/where/meta (audit line stays under PIPE_BUF)", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   const huge = "x".repeat(5000);
   await gate.annotate({ surface: true, verdict: huge, where: huge, meta: { blob: "y".repeat(5000) } });
@@ -165,7 +165,7 @@ test("annotate audit line stays atomic when redaction expands where/meta (file p
   const dir = await makeTmpDir();
   try {
     const { auditPath } = uniquePaths(dir);
-    const gate = new Gate({ audit: { path: auditPath }, secrets: { patterns: [/a/] } });
+    const gate = new Gate(openAreas({ audit: { path: auditPath }, secrets: { patterns: [/a/] } }));
     await gate.init();
     await gate.annotate({ surface: true, where: "a".repeat(300), meta: { k: "a".repeat(300) } });
     const raw = await readFile(auditPath, "utf8");
@@ -187,7 +187,7 @@ test("annotate audit line stays atomic when redaction expands where/meta (file p
 // indistinguishable from one that always fit. This is why `where` is documented as a
 // one-line ADDRESS and never a place for bulk evidence.
 test("where clips silently — the clipped fact carries no truncation marker", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   const addresses = Array.from({ length: 8 }, (_, i) =>
     `src/backup.js(${56 + i},48): error TS1016: A required parameter cannot follow an optional parameter.`).join(" ");
@@ -204,7 +204,7 @@ test("where clips silently — the clipped fact carries no truncation marker", a
 // sink's own BYTE backstop (next test), never by this cap — documented so nobody
 // sizes a byte budget against a character count.
 test("the source caps count CHARACTERS, not bytes (300 CJK chars = 900 bytes)", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   await gate.annotate({ surface: true, where: "危".repeat(400) });
   const { where } = gate.drainAnnotations()[0];
@@ -220,7 +220,7 @@ test("the audit sink re-bounds AFTER redaction: a LEGAL meta loses its expanded 
   const dir = await makeTmpDir();
   try {
     const { auditPath } = uniquePaths(dir);
-    const gate = new Gate({ audit: { path: auditPath }, secrets: { patterns: [/a/] } });
+    const gate = new Gate(openAreas({ audit: { path: auditPath }, secrets: { patterns: [/a/] } }));
     await gate.init();
     const meta = { field: "price", stated: 300, returned: 400, note: "a".repeat(300) };
     assert.ok(Buffer.byteLength(JSON.stringify(meta), "utf8") < 1000, "meta is LEGAL at the source cap");
@@ -242,7 +242,7 @@ test("the audit sink re-bounds AFTER redaction: a LEGAL meta loses its expanded 
 // A third loss mode with its own marker — a consumer testing only `_truncated`
 // reads an unserializable meta as intact.
 test("an unserializable meta becomes {_unserializable}, a DIFFERENT marker", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   const circular = { field: "price", stated: 300 };
   circular.self = circular;
@@ -257,7 +257,7 @@ test("an unserializable meta becomes {_unserializable}, a DIFFERENT marker", asy
 // dropped, largest first, so bulky evidence no longer takes field/stated/returned
 // down with it. The boundary is asserted from both sides.
 test("meta over the cap loses the BULKY key, not every key", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   await gate.annotate({
     surface: true,
@@ -273,7 +273,7 @@ test("meta over the cap loses the BULKY key, not every key", async () => {
 });
 
 test("the meta cap boundary: at 1000 bytes it survives, one byte over drops the only (bulky) key", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   const sized = (bytes) => {
     const meta = { e: "x".repeat(bytes - Buffer.byteLength(JSON.stringify({ e: "" }), "utf8")) };
@@ -298,7 +298,7 @@ test("the meta cap boundary: at 1000 bytes it survives, one byte over drops the 
 
 // Doorway 1 — the retired pre-E6 sketch shape (what BA-20 cited as current).
 test("a sketch-shaped fact is MALFORMED: nothing buffered, loud audit row", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   await gate.annotate({ kind: "violation", field: "price", stated: 300, returned: 400, text: "€400 exceeds €300" });
   assert.equal(gate.drainAnnotations().length, 0, "no dead fact reaches the authoritative drain");
@@ -311,7 +311,7 @@ test("a sketch-shaped fact is MALFORMED: nothing buffered, loud audit row", asyn
 
 // Doorway 2 — the shipped shape with `surface` simply forgotten.
 test("a fact that forgets `surface` is MALFORMED, not silently honored", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   await gate.annotate({ verdict: "broke", where: "you said under €300; the booking is €400" });
   assert.equal(gate.drainAnnotations().length, 0);
@@ -321,7 +321,7 @@ test("a fact that forgets `surface` is MALFORMED, not silently honored", async (
 // Doorway 3 — a non-boolean `surface`. Truthiness is NOT the contract: only an
 // explicit boolean is, so `"false"` (a truthy string) can never mean surface.
 test("a non-boolean `surface` is MALFORMED — truthy strings are not the contract", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   for (const s of ["true", "false", 1, 0, null]) {
     await gate.annotate({ surface: s, where: "x" });
@@ -332,7 +332,7 @@ test("a non-boolean `surface` is MALFORMED — truthy strings are not the contra
 
 // Doorway 4 — junk. Still ignored for buffering, but no longer SILENT.
 test("a non-object fact is MALFORMED and annotate never throws", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   for (const junk of [null, undefined, "broke", 42, true]) {
     await gate.annotate(junk); // must not throw into the agent loop
@@ -348,7 +348,7 @@ test("a non-object fact is MALFORMED and annotate never throws", async () => {
 // fact that routed as `honored`. Its own reason, because the fix is different
 // (unwrap the array, not add a field).
 test("an ARRAY is MALFORMED with its own reason", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   await gate.annotate([{ surface: true, verdict: "broke", where: "a real violation" }]);
   assert.equal(gate.drainAnnotations().length, 0, "the wrapped fact is NOT buffered");
@@ -361,7 +361,7 @@ test("an ARRAY is MALFORMED with its own reason", async () => {
 // into the agent loop before the read was guarded — the one contract Axis B leans on
 // ("a detector never breaks the loop it observes").
 test("a fact that THROWS when read is MALFORMED, not an exception", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   const revoked = Proxy.revocable({ surface: true }, {});
   revoked.revoke();
@@ -386,7 +386,7 @@ test("a fact that THROWS when read is MALFORMED, not an exception", async () => 
 // which is the exact conflation this rule exists to kill. It is still not invisible:
 // the malformed row is the loud signal.
 test("an unreadable fact is rejected whole, even when `surface` read fine", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   await gate.annotate({ surface: true, verdict: "broke", get where() { throw new Error("boom"); } });
   assert.equal(gate.drainAnnotations().length, 0, "no half-fact is buffered");
@@ -397,7 +397,7 @@ test("an unreadable fact is rejected whole, even when `surface` read fine", asyn
 // "never throws" guarantee covers THE FACT, not the audit WRITE. A failed append
 // must stay loud — silently losing the durable record is the worse failure.
 test("an audit WRITE failure still propagates (the guarantee covers the fact, not the disk)", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   gate.audit.emit = async () => { throw new Error("ENOSPC"); };
   await assert.rejects(
@@ -414,7 +414,7 @@ test("an audit WRITE failure still propagates (the guarantee covers the fact, no
 // landed as `surface:false`, routing as `honored` and vanishing. That is the exact
 // fail-open this rejection rule exists to close, reached straight through the guard.
 test("`surface` is read ONCE — a flipping getter cannot validate true and store false", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   let reads = 0;
   await gate.annotate({
@@ -431,7 +431,7 @@ test("`surface` is read ONCE — a flipping getter cannot validate true and stor
 // Same seam on the carried fields: a `verdict` that turns non-string on a second
 // read must not slip a non-string past the type check into the stored fact.
 test("`verdict` and `where` are read once too — no validate-vs-store divergence", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   let vReads = 0;
   await gate.annotate({
@@ -449,7 +449,7 @@ test("`verdict` and `where` are read once too — no validate-vs-store divergenc
 // one silent loss path in the contract: the audit row was always JSON, and the two
 // sinks agreeing is the point of the copy. Documented in the `Annotation` typedef.
 test("the meta copy carries JSON values only, and the typedef says which are lost", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   class Judge { constructor() { this.field = "price"; } }
   await gate.annotate({ surface: true, meta: new Judge() });
@@ -470,7 +470,7 @@ test("the meta copy carries JSON values only, and the typedef says which are los
 // or a spread — turns that key back into a real prototype set. Dropped at copy time,
 // at every depth, the same treatment `safeAction()` gives an action.
 test("a `__proto__` key in meta cannot shift a consumer's prototype", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   const hostile = JSON.parse('{"__proto__":{"polluted":true},"field":"price","deep":{"__proto__":{"polluted":true},"k":1}}');
   await gate.annotate({ surface: true, meta: hostile });
@@ -494,11 +494,11 @@ test("a redaction-expanded `verdict` cannot break audit line atomicity", async (
   const dir = await makeTmpDir();
   t.after(() => cleanup(dir));
   const { auditPath } = uniquePaths(dir);
-  const gate = new Gate({
+  const gate = new Gate(openAreas({
     audit: { path: auditPath },
     // each later pattern also matches characters the earlier one just INSERTED
     secrets: { patterns: [/x/g, /E/g, /D/g, /A/g, /T/g] },
-  });
+  }));
   await gate.init();
   await gate.annotate({ surface: true, verdict: "x".repeat(80), where: "x".repeat(300), meta: { b: "x".repeat(400) } });
 
@@ -515,7 +515,7 @@ test("a redaction-expanded `verdict` cannot break audit line atomicity", async (
 // redaction pass covered `where`/`meta` and MISSED it, so a judge that echoed a key
 // into its verdict wrote the raw secret into the shared audit file.
 test("a secret in `verdict` is redacted in the audit line, like `where`", async () => {
-  const gate = new Gate({ audit: { path: null }, secrets: { patterns: [/sk-[A-Za-z0-9]{10,}/g] } });
+  const gate = new Gate(openAreas({ audit: { path: null }, secrets: { patterns: [/sk-[A-Za-z0-9]{10,}/g] } }));
   await gate.init();
   await gate.annotate({ surface: true, verdict: "broke: sk-ABCDEFGHIJKLMNOP", where: "leaked sk-ABCDEFGHIJKLMNOP" });
   const row = (await gate.audit.readAll()).filter((l) => l.phase === "annotate")[0];
@@ -529,7 +529,7 @@ test("a secret in `verdict` is redacted in the audit line, like `where`", async 
 // annotate() grew the drained fact past the documented 1000-byte cap — and the audit
 // row, serialized at emit time, kept the small version. The two sinks disagreed.
 test("the `meta` bound survives the caller mutating their object afterwards", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   const meta = { field: "price", stated: 300, returned: 400 };
   await gate.annotate({ surface: true, verdict: "broke", meta });
@@ -548,7 +548,7 @@ test("the `meta` bound survives the caller mutating their object afterwards", as
 // NEGATIVE CONTROL — the rule must reject only the malformed. An explicit
 // `surface: false` is a legitimate honored fact and still buffers normally.
 test("an explicit `surface: false` is well-formed and still buffers", async () => {
-  const gate = new Gate({ audit: { path: null } });
+  const gate = new Gate(openAreas({ audit: { path: null } }));
   await gate.init();
   await gate.annotate({ surface: false, verdict: "honored", where: "all good" });
   const facts = gate.drainAnnotations();
@@ -560,7 +560,7 @@ test("an explicit `surface: false` is well-formed and still buffers", async () =
 
 // A rejection is a RECORD, not a verdict — same class as `unpriced`/`budget_warn`.
 test("a malformed annotate changes no decision", async () => {
-  const gate = new Gate({ audit: { path: null }, content: PURE });
+  const gate = new Gate(openAreas({ audit: { path: null }, content: PURE }));
   await gate.init();
   await gate.annotate({ kind: "violation", text: "€400 exceeds €300" });
   const d = await gate.check({ type: "llm", prompt: "hi" });
@@ -570,7 +570,7 @@ test("a malformed annotate changes no decision", async () => {
 // honored facts (surface=false) never reach the human, even on an ask.
 test("a honored fact (surface=false) is not attached to the ask", async () => {
   const channel = makeHumanChannel([{ decision: "allow" }]);
-  const gate = new Gate({ audit: { path: null }, content: PURE, flags: ASKFLAG, humanChannel: channel });
+  const gate = new Gate(openAreas({ audit: { path: null }, content: PURE, flags: ASKFLAG, humanChannel: channel }));
   await gate.init();
   await gate.annotate({ surface: false, verdict: "honored", where: "all good" });
   await gate.check(asks());

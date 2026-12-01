@@ -55,6 +55,7 @@ import { Gate } from "bareguard";
 const gate = new Gate({
   tools:  { allowlist: ["bash", "read", "write", "fetch"] },
   bash:   { allow: ["git", "ls"], denyPatterns: [/sudo/, /rm\s+-rf/] },
+  net:    { allowDomains: ["api.example.com"] },
   fs:     { readScope: ["/srv/agent"], writeScope: ["/srv/agent/out"], deny: ["~/.ssh"] },
   budget: { maxCostUsd: 5.00, maxTokens: 100_000 },
   limits: { maxTurns: 50 },
@@ -70,6 +71,19 @@ if (decision.outcome === "allow") {
   await gate.record(action, result);  // result.costUsd / result.tokens
 }
 ```
+
+**Defaults are closed.** Say what is open or the action asks (a deny when no `humanChannel` is wired): an unset `tools.allowlist` (outside `rwx`), `bash.allow` or `net.allowDomains` raises the rule `tools.allowlist.unset`, `bash.allow.unset` or `net.allowDomains.unset`. A sole `["*"]` opens an area on purpose (`"*"` mixed with other entries is refused). `net.denyPrivateIps` is on unless you set it `false`; it checks the hostname string only, with no DNS: `localhost`, `*.localhost`, a trailing dot (`localhost.`) and private/loopback/link-local IP literals are denied, while a public name that resolves to a private IP still passes (use a DNS-aware wall like barebox for that). Migrating a budget-only gate:
+
+```js
+new Gate({
+  budget: { maxCostUsd: 5 },
+  tools:  { allowlist: ["*"] },      // or a real list
+  bash:   { allow: ["*"] },          // only if the agent runs commands
+  net:    { allowDomains: ["*"] },   // only if it fetches; add denyPrivateIps:false to reach localhost
+});
+```
+
+`gate.allows()` returns `false` for these three unset asks, so a tool menu or a directory grep that filters through it comes back empty, not open. In `rwx` mode set `net` too.
 
 `fs.readScope` and `fs.writeScope` are separate and deny-by-default (unset or `[]` = nothing allowed). Scope roots must be real paths, not symlinks. Detail: [`bareguard.context.md`](bareguard.context.md#gotchas).
 
