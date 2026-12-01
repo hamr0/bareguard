@@ -134,9 +134,9 @@ function endsWithSeparator(raw) {
 /**
  * Unit mode, once per string: for each piece index i, the LARGEST index <= i that is an earlier number candidate (`num`: cleaned piece with
  * a digit and no letter; wider than a clean number on purpose, "9:09" and "1/2" count), that ends with a separator (`sep`), and that holds a
- * letter (`let`); -1 when none. One left-to-right pass, O(pieces).
+ * letter (`let`); -1 when none. `own` = the number pieces of the unit occurrences, never candidates. One left-to-right pass, O(pieces).
  */
-function prefixMarks(pieces, cl) {
+function prefixMarks(pieces, cl, own) {
   const num = [];
   const sep = [];
   const let_ = [];
@@ -144,7 +144,7 @@ function prefixMarks(pieces, cl) {
   let s = -1;
   let l = -1;
   for (let i = 0; i < pieces.length; i++) {
-    if (HAS_DIGIT.test(cl[i]) && !HAS_LETTER.test(cl[i])) n = i;
+    if (!own.has(i) && HAS_DIGIT.test(cl[i]) && !HAS_LETTER.test(cl[i])) n = i;
     if (endsWithSeparator(pieces[i])) s = i;
     if (HAS_LETTER.test(pieces[i])) l = i;
     num.push(n);
@@ -160,7 +160,7 @@ function prefixMarks(pieces, cl) {
  * [k, j-1] ends with `,` `;` `)` `]`, past a trailing [digits] ref) and (b) a letter piece strictly between k and j; k = j-1 never is.
  * O(1) per occurrence from the prefix marks: with e = the LAST earlier number before j, an uncleared one exists exactly when (b) fails
  * for e (no letter after it: lastLetter <= e) or (a) fails for e (no separator at or after it and none opening j: lastSep < e), because
- * both failures only get easier the closer k is to j.
+ * both failures only get easier the closer k is to j, whichever pieces were skipped as an occurrence's own number.
  */
 function earlierNumber(pieces, m, j) {
   if (j === 0) return false;
@@ -193,8 +193,7 @@ function readQuantity(raw, q) {
     return found;
   }
   const cl = pieces.map(cleanPiece);
-  const marks = prefixMarks(pieces, cl);
-  let found = null;
+  const hits = []; // the start piece of every unit occurrence
   for (const u of q.units) {
     for (let i = 0; i + u.length <= cl.length; i++) {
       let hit = true;
@@ -204,12 +203,17 @@ function readQuantity(raw, q) {
           break;
         }
       }
-      if (!hit) continue;
-      const n = i === 0 ? null : readQtyNumber(cl[i - 1], q.comma);
-      if (n !== null && earlierNumber(pieces, marks, i - 1)) return null;
-      if (n === null || (found !== null && found !== n)) return null;
-      found = n;
+      if (hit) hits.push(i);
     }
+  }
+  if (hits.length === 0 || hits.includes(0)) return null; // no occurrence, or one with no piece before it
+  const own = new Set(hits.map((i) => i - 1)); // the number pieces of the occurrences: the same-value rule judges them, so they are never "earlier numbers"
+  const marks = prefixMarks(pieces, cl, own);
+  let found = null;
+  for (const i of hits) {
+    const n = readQtyNumber(cl[i - 1], q.comma);
+    if (n === null || earlierNumber(pieces, marks, i - 1) || (found !== null && found !== n)) return null;
+    found = n;
   }
   return found;
 }

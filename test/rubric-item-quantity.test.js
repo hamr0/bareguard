@@ -206,3 +206,10 @@ test("unit: an uncleared earlier number ANYWHERE before the read one is red, not
   await is({ unit: "cm" }, "94 ft (29 m) 3 cm", 3);
   await is({ unit: "kg" }, "Released 2019, weight 5 kg", 5);
 });
+
+test("unit: an occurrence's own number is not an earlier number, any other uncleared one still is", async () => {
+  await is({ unit: "km/h" }, "151 km/h [ 151 km/h ]", 151);
+  await bad({ unit: "km/h" }, "151 km/h [ 152 km/h ]");
+  await bad({ unit: "kg" }, "3 kg 2 to 3 kg");
+  await is({ unit: "kg" }, "3 kg (3 kg)", 3);
+});
