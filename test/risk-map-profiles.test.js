@@ -26,7 +26,7 @@ const page = readFileSync(new URL("../docs/wiki/agent-risk-map.md", import.meta.
 function profile(name) {
   const at = page.indexOf(`**Profile: ${name}**`);
   assert.ok(at >= 0, `profile ${name} is on the page`);
-  const m = page.slice(at).match(/```json\n([\s\S]*?)\n```/);
+  const m = page.slice(at).match(/```json\r?\n([\s\S]*?)\r?\n```/);
   assert.ok(m, `profile ${name} has a json block`);
   const cfg = JSON.parse(m[1]);
   if (cfg.fs) { const before = substituted; const out = swap(cfg); assert.ok(substituted > before, "placeholder root present on the page"); return out; }
