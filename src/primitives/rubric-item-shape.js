@@ -132,21 +132,42 @@ function endsWithSeparator(raw) {
 }
 
 /**
- * Unit mode: is the number at piece `j` possibly the END of a range or list ("2 to 3 cm", "1 234 kg", "2700 bis 6000 km")? An EARLIER
- * NUMBER is a cleaned piece at j-1 or j-2 with a digit and no letter (wider than a clean number on purpose: "9:09" and "1/2" count; a
- * wrong red is fine, a wrong green is not). It is cleared only when BOTH hold: (a) a separator: the raw piece j starts with "(" or "[",
- * or a raw piece in [k, j-1] ends with `,` `;` `)` `]`; (b) a piece strictly between k and j holds a letter. k = j-1 is never cleared.
+ * Unit mode, once per string: for each piece index i, the LARGEST index <= i that is an earlier number candidate (`num`: cleaned piece with
+ * a digit and no letter; wider than a clean number on purpose, "9:09" and "1/2" count), that ends with a separator (`sep`), and that holds a
+ * letter (`let`); -1 when none. One left-to-right pass, O(pieces).
  */
-function earlierNumber(pieces, cl, j) {
-  for (let k = j - 1; k >= 0 && k >= j - 2; k--) {
-    if (!HAS_DIGIT.test(cl[k]) || HAS_LETTER.test(cl[k])) continue;
-    let sep = pieces[j][0] === "(" || pieces[j][0] === "[";
-    for (let m = k; m < j && !sep; m++) sep = endsWithSeparator(pieces[m]);
-    let letter = false;
-    for (let m = k + 1; m < j && !letter; m++) letter = HAS_LETTER.test(pieces[m]);
-    if (!(sep && letter)) return true;
+function prefixMarks(pieces, cl) {
+  const num = [];
+  const sep = [];
+  const let_ = [];
+  let n = -1;
+  let s = -1;
+  let l = -1;
+  for (let i = 0; i < pieces.length; i++) {
+    if (HAS_DIGIT.test(cl[i]) && !HAS_LETTER.test(cl[i])) n = i;
+    if (endsWithSeparator(pieces[i])) s = i;
+    if (HAS_LETTER.test(pieces[i])) l = i;
+    num.push(n);
+    sep.push(s);
+    let_.push(l);
   }
-  return false;
+  return { num, sep, let: let_ };
+}
+
+/**
+ * Unit mode: is the number at piece `j` possibly the END of a range or list ("2 to 3 cm", "1 234 kg", "2700 bis maximal 6000 km")? EVERY
+ * piece k < j that is an earlier number must be cleared by BOTH (a) a separator (raw piece j starts with "(" or "[", or a raw piece in
+ * [k, j-1] ends with `,` `;` `)` `]`, past a trailing [digits] ref) and (b) a letter piece strictly between k and j; k = j-1 never is.
+ * O(1) per occurrence from the prefix marks: with e = the LAST earlier number before j, an uncleared one exists exactly when (b) fails
+ * for e (no letter after it: lastLetter <= e) or (a) fails for e (no separator at or after it and none opening j: lastSep < e), because
+ * both failures only get easier the closer k is to j.
+ */
+function earlierNumber(pieces, m, j) {
+  if (j === 0) return false;
+  const e = m.num[j - 1];
+  if (e < 0) return false;
+  const opens = pieces[j][0] === "(" || pieces[j][0] === "[";
+  return m.let[j - 1] <= e || (!opens && m.sep[j - 1] < e);
 }
 
 /**
@@ -172,6 +193,7 @@ function readQuantity(raw, q) {
     return found;
   }
   const cl = pieces.map(cleanPiece);
+  const marks = prefixMarks(pieces, cl);
   let found = null;
   for (const u of q.units) {
     for (let i = 0; i + u.length <= cl.length; i++) {
@@ -184,7 +206,7 @@ function readQuantity(raw, q) {
       }
       if (!hit) continue;
       const n = i === 0 ? null : readQtyNumber(cl[i - 1], q.comma);
-      if (n !== null && earlierNumber(pieces, cl, i - 1)) return null;
+      if (n !== null && earlierNumber(pieces, marks, i - 1)) return null;
       if (n === null || (found !== null && found !== n)) return null;
       found = n;
     }

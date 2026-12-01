@@ -195,3 +195,14 @@ test("unit: an earlier number is cleared by a separator AND a letter piece betwe
   await bad({ unit: "ft" }, "94 m 2,717 ft"); // a letter but no separator
   await bad({ unit: "ft" }, "94 (2,717 ft)"); // a separator but no letter piece between
 });
+
+test("unit: an uncleared earlier number ANYWHERE before the read one is red, not only within two pieces", async () => {
+  await bad({ unit: "cm" }, "2 up to 3 cm");
+  assert.deepEqual(await reds(q({ unit: "cm" }, { gt: 2.5 }), [{ n: "2 up to 3 cm" }]), ["#0:n:bad-number"]);
+  await bad({ unit: "cm" }, "from 2 to about 3 cm");
+  await bad({ unit: "km" }, "2700 bis maximal 6000 km");
+  assert.deepEqual(await reds(q({ unit: "km" }, { gt: 5000 }), [{ n: "2700 bis maximal 6000 km" }]), ["#0:n:bad-number"]);
+  await bad({ unit: "kg" }, "Released 2019 weight 5 kg");
+  await is({ unit: "cm" }, "94 ft (29 m) 3 cm", 3);
+  await is({ unit: "kg" }, "Released 2019, weight 5 kg", 5);
+});
