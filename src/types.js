@@ -90,6 +90,8 @@ export {};
  * @property {"destructive"|"super_destructive"} [classification]  Severity tier
  *   from `bash.classify` (harness §7.1); absent unless the classifier raised this
  *   ask. The humanChannel maps this → ceremony; it is NOT a security guarantee.
+ * @property {string[]} [unset]  Ruling #86: present only when this ask names one or more unset areas (`tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset`). `rule` is the first of them; ONE human `allow` covers every name listed here and in `also`.
+ * @property {string[]} [also]  Ruling #86: rules of other asks that coincide with an unset ask on the same action (`bash.classify`, `content.askPatterns`, `flags.<field>`, `rwx.ask`), folded into this one ask so an approval cannot skip them.
  * @property {2|3} [tier]  Numeric form of `classification` (2 = destructive,
  *   3 = super_destructive).
  * @property {string} [rwxLetters]  This gate's agent's full 3-char rwx grant

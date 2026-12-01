@@ -192,3 +192,70 @@ test("a humanChannel that answers terminate turns an unset ask into a terminate"
   assert.deepEqual([d.outcome, d.rule], ["deny", "gate.terminated"]);
   assert.equal(g.terminated, true);
 });
+
+test("ONE ask names every unset area; a single allow covers all named", async () => {
+  const events = [];
+  const g = await mk({ humanChannel: async (e) => { events.push(e); return { decision: "allow" }; } });
+  const d = await g.check({ type: "bash", cmd: "curl x", url: "https://a.example/" });
+  assert.equal(d.outcome, "allow");
+  assert.equal(events.length, 1, "exactly one ask for one action");
+  const e = events[0];
+  assert.equal(e.rule, "bash.allow.unset", "rule = the first unset rule (bash, net, tools order)");
+  assert.deepEqual(e.unset, ["bash.allow.unset", "net.allowDomains.unset", "tools.allowlist.unset"]);
+  for (const r of e.unset) assert.ok(e.reason.includes(r), `reason names ${r}`);
+  const line = (await g.readAudit()).find((l) => l.phase === "gate" && l.decision === "askHuman");
+  assert.deepEqual(line.unset, e.unset);
+  assert.equal(line.rule, "bash.allow.unset");
+  // a single unset area keeps the plain shape: no `unset` field
+  const one = [];
+  const h = await mk({ tools: { allowlist: ["*"] }, bash: { allow: ["*"] }, humanChannel: async (x) => { one.push(x); return { decision: "allow" }; } });
+  await h.check({ type: "fetch", url: "https://a.example/" });
+  assert.equal(one[0].rule, "net.allowDomains.unset");
+  assert.equal(one[0].unset, undefined);
+  // allows() is still false for the combined ask
+  assert.equal(await g.allows({ type: "bash", cmd: "x", url: "https://a.example/" }), false);
+});
+
+test("an rwx ask coinciding with a net unset ask is ONE ask the human sees both of", async () => {
+  const events = [];
+  const rwx = { agent: "a", agents: { a: "r--" }, tools: { deploy: "x" }, askUnheld: ["x"] };
+  const g = await mk({ rwx, humanChannel: async (e) => { events.push(e); return { decision: "allow" }; } });
+  const d = await g.check({ type: "deploy", url: "https://a.example/" });
+  assert.equal(d.outcome, "allow");
+  assert.equal(events.length, 1);
+  assert.equal(events[0].rule, "net.allowDomains.unset");
+  assert.deepEqual(events[0].also, ["rwx.ask"]);
+  assert.match(events[0].reason, /rwx\.ask/);
+  assert.equal(events[0].rwxLetter, "x");
+  // without the net unset, the rwx ask alone is unchanged
+  const ev2 = [];
+  const g2 = await mk({ rwx, net: { allowDomains: ["*"] }, humanChannel: async (e) => { ev2.push(e); return { decision: "allow" }; } });
+  await g2.check({ type: "deploy", url: "https://a.example/" });
+  assert.equal(ev2[0].rule, "rwx.ask");
+  assert.equal(ev2[0].unset, undefined);
+});
+
+test("the classify tier rides the unset ask (same classification/tier fields), and never gets skipped", async () => {
+  const events = [];
+  const g = await mk({
+    tools: { allowlist: ["*"] }, bash: { classify: true },
+    humanChannel: async (e) => { events.push(e); return { decision: "deny", reason: "no" }; },
+  });
+  const d = await g.check({ type: "bash", cmd: "rm -rf ~" });
+  assert.deepEqual([d.outcome, d.rule], ["deny", "bash.allow.unset"]);
+  assert.equal(events.length, 1);
+  assert.deepEqual([events[0].classification, events[0].tier], ["super_destructive", 3]);
+  assert.deepEqual(events[0].also, ["bash.classify"]);
+  assert.match(events[0].reason, /tier 3/);
+  // a safe command: unset ask only, no tier
+  events.length = 0;
+  await g.check({ type: "bash", cmd: "ls" });
+  assert.equal(events[0].classification, undefined);
+  assert.equal(events[0].also, undefined);
+  // a content ask coinciding is named too
+  const ev = [];
+  const c = await mk({ tools: { allowlist: ["*"] }, content: { askPatterns: [/needs-a-human/] }, humanChannel: async (e) => { ev.push(e); return { decision: "allow" }; } });
+  await c.check({ type: "bash", cmd: "echo needs-a-human" });
+  assert.equal(ev.length, 1);
+  assert.deepEqual(ev[0].also, ["content.askPatterns"]);
+});

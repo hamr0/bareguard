@@ -878,7 +878,8 @@ export class Gate {
     // 3. per-action-type deny primitives → deny. An UNSET-area ask (ruling #86:
     // bash.allow / net.allowDomains) is held, not returned: a later deny wins.
     const rwxMode = this.cfg.rwx != null;
-    let d3 = null, pending = null;
+    let d3 = null;
+    /** @type {any[]} */ const pending = [];
     for (const run of [
       () => bashCheck(action, this.cfg.bash, { rwx: rwxMode }),
       () => fsCheck(action, this.cfg.fs),
@@ -888,7 +889,7 @@ export class Gate {
     ]) {
       const r = run();
       if (!r) continue;
-      if (isUnsetAsk(r)) { pending ??= r; continue; }
+      if (isUnsetAsk(r)) { pending.push(r); continue; }
       d3 = r;
       break;
     }
@@ -901,12 +902,43 @@ export class Gate {
     if (d3) return d3;
 
     // An unset area (or an unset tools.allowlist) raises its ask BEFORE the
-    // step-4 asks, so an approved content/flags/classify ask can never skip it.
-    // Step 5 is evaluated first: its deny (allowlist miss, rwx unlisted) wins.
-    if (pending || (!rwxMode && (t?.allowlist === undefined || t?.allowlist === null))) {
+    // step-4 asks, and that ONE ask names every unset area plus every other ask
+    // that applies to this action (classify tier, content/flags ask, an rwx ask),
+    // so a single human "allow" can never skip a question it was not shown.
+    // Step 5 and the step-4 asks are evaluated first: any deny wins.
+    if (pending.length || (!rwxMode && (t?.allowlist === undefined || t?.allowlist === null))) {
       const d5 = this._step5(action, raceSnapshot);
       if (d5 && d5.outcome === "deny") return d5;
-      return pending ?? d5 ?? { outcome: "allow", severity: "action", rule: "default", reason: null };
+      const unset = [...pending];
+      /** @type {any[]} */ const also = [];
+      if (d5 && isUnsetAsk(d5)) unset.push(d5);
+      else if (d5 && d5.outcome === "askHuman") also.push(d5);
+      for (const d of [
+        bashClassifyCheck(action, this.cfg.bash),
+        contentAskCheck(action, c),
+        flagsAskCheck(action, this.cfg.flags),
+      ]) {
+        if (!d) continue;
+        if (d.outcome === "deny") return d;
+        also.push(d);
+      }
+      if (!unset.length) return d5 ?? { outcome: "allow", severity: "action", rule: "default", reason: null };
+      if (unset.length === 1 && !also.length) return unset[0];
+      const parts = unset.map((u) => `${u.rule}: ${u.reason}`);
+      for (const o of also) parts.push(`also asks ${o.rule}: ${o.reason}`);
+      /** @type {any} */
+      const merged = {
+        outcome: "askHuman", severity: "action", rule: unset[0].rule,
+        reason: parts.join("; "),
+        unset: unset.map((u) => u.rule),
+      };
+      // carry the danger tier / rwx letters of a coinciding ask the same way those asks carry them
+      for (const o of also) {
+        if (o.classification) { merged.classification = o.classification; merged.tier = o.tier; }
+        if (o.rwxLetters) { merged.rwxLetters = o.rwxLetters; if (o.rwxLetter) merged.rwxLetter = o.rwxLetter; if (o.rwxMarker) merged.rwxMarker = o.rwxMarker; }
+      }
+      if (also.length) merged.also = also.map((o) => o.rule);
+      return merged;
     }
 
     // 4. bash.classify → tiered askHuman. Runs BEFORE content.askPatterns so a
@@ -1178,6 +1210,7 @@ export class Gate {
           ? { classification: cls.classification, tier: cls.tier }
           : {}),
         ...rwxAuditFields,
+        ...(decision.unset ? { unset: decision.unset, ...(decision.also ? { also: decision.also } : {}) } : {}),
       });
 
       // Halt: also emit dedicated halt line for operator grep.
@@ -1233,6 +1266,9 @@ export class Gate {
         event.classification = cls.classification;
         event.tier = cls.tier;
       }
+
+      // Ruling #86: one ask naming several unset areas (and any coinciding ask).
+      if (decision.unset) { event.unset = [...decision.unset]; if (decision.also) event.also = [...decision.also]; }
 
       // rwx.askOn:"loose" (D103) / rwx.askUnheld (#70): surface the matched letter/marker so
       // humanChannel can show what triggered the ask. Additive — absent for
