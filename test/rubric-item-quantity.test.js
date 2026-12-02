@@ -36,6 +36,12 @@ test("unit: repeats of ONE value are one value, different values are red, an unr
   await bad({ unit: "g/km" }, "115 g/km [ ? g/km ]");
 });
 
+test("unit: a lone citation ref piece is cleaned away, so it is no number; a parenthesised number is one", async () => {
+  await bad({ unit: "cm" }, "[12] cm");
+  await bad({ unit: "cm" }, "[[3]] cm");
+  await is({ unit: "cm" }, "(3) cm", 3);
+});
+
 test("unit: a unit with no number before it is red, and no occurrence is red", async () => {
   await bad({ unit: "kg" }, "kg 5");
   await bad({ unit: "kg" }, "weight in kg");
