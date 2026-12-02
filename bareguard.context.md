@@ -303,7 +303,7 @@ new Gate({ budget: { maxCostUsd: 5 },
   net: { allowDomains: ["*"], denyPrivateIps: false } });
 ```
 
-**`gate.allows()` and the three unset asks.** `allows()` treats an ask as allowed (released behaviour) EXCEPT these three: it returns `false`, so `filterTools` hides the tool and a directory-grep `canRead` prunes the file instead of reading it with nobody asked. The quiet failure mode of an un-migrated harness is an empty tool menu or an empty grep; `check()` of the same action names the rule. A deny anywhere wins over a held unset ask. An action gets ONE ask: it names every unset area (`event.unset`) and folds in a coinciding `bash.classify` tier, `content`/`flags` ask or rwx ask (`event.also`, plus the `classification`/`tier` fields), so one `allow` cannot skip a question. A humanChannel that answers `terminate` ends the run on the first unset action.
+**`gate.allows()` and the three unset asks.** `allows()` treats an ask as allowed (released behaviour) EXCEPT these three: it returns `false`, so `filterTools` hides the tool and a directory-grep `canRead` prunes the file instead of reading it with nobody asked. The quiet failure mode of an un-migrated harness is an empty tool menu or an empty grep; `await gate.explain(action)` names the rule without auditing or asking (pure like `allows()`, so safe per file): `{ allowed, outcome, rule, severity?, unset?, also? }`, where `allowed` always equals `allows()`, `unset` (only for these asks) is always an array of the rule names, `rule` is `null` on a plain allow, and there is no `reason` (it can echo action content). `check()` of the same action also names the rule, but audits and asks. A deny anywhere wins over a held unset ask. An action gets ONE ask: it names every unset area (`event.unset`) and folds in a coinciding `bash.classify` tier, `content`/`flags` ask or rwx ask (`event.also`, plus the `classification`/`tier` fields), so one `allow` cannot skip a question. A humanChannel that answers `terminate` ends the run on the first unset action.
 
 ## Halt vs deny
 
@@ -935,6 +935,7 @@ await gate.init();                                // creates audit file, reads/w
 gate.redact(action);                              // SYNC — pre-eval secrets redaction
 await gate.check(action);                         // returns { outcome, severity, rule, reason }
 await gate.allows(action);                        // pure boolean — no audit, no budget delta
+await gate.explain(action);                       // same decision as allows(), with WHY: { allowed, outcome, rule, severity?, unset?, also? } — pure, no reason text
 await gate.record(action, result);                // updates budget + emits record audit line
 await gate.run(action, executor);                 // check + execute + record (one call)
 await gate.annotate(fact);                         // Axis B: buffer a return-time judge fact (rides the next ask)

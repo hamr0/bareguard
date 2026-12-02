@@ -119,6 +119,15 @@
       "example": "const r = await gate.checkStep(\"resume\", text);\nif (r.verdict === \"red\") retryPrompt = renderGaps(gate.drainGaps());"
     },
     {
+      "name": "Gate#explain",
+      "category": "gate",
+      "when": "Reach for this when `gate.allows()` came back `false` and you want to tell the user WHY (for example to name the unset `tools.allowlist` key behind an empty tool menu or an empty directory grep). Pure like `allows()`: safe per file in a grep walk. It is not an authorization gate; call `gate.check()` before executing.",
+      "import": "import { Gate } from 'bareguard'",
+      "signature": "gate.explain(actionOrName) => Promise<{allowed, outcome, rule, severity?, unset?, also?}>",
+      "fails": "Throws exactly when `allows()` would (same path). Initializes the gate on first use, like `allows()`.",
+      "example": "import { Gate } from \"bareguard\";\nconst gate = new Gate({ audit: { path: null } });\nconst why = await gate.explain(\"search\");\nwhy.allowed;   // false: tools.allowlist is unset\nwhy.unset;     // [\"tools.allowlist.unset\"]"
+    },
+    {
       "name": "Gate#readAudit",
       "category": "audit",
       "when": "Reach for this to read this gate's own audit log back programmatically — e.g. to verify what a run actually did, replay it, or feed it to a dashboard — without risking a live in-memory line (fileless mode) being mutated out from under a still-running gate.",

@@ -490,6 +490,8 @@ new Gate({
 
 **SemVer surface:** the three `*.unset` rule names, the additive `unset`/`also` fields on the decision, the humanChannel event and the `gate` audit line, the sole-`"*"` meaning for `bash.allow` and `net.allowDomains`, the `.invalid` refusal of a mixed `"*"`, the unset-asks default of the three keys, `denyPrivateIps` default ON, and `allows()` being `false` for the three unset asks.
 
+**Added after #86 (ruling #88, unreleased):** `gate.explain(actionOrName)`, the pure "why" twin of `allows()`: `{ allowed, outcome, rule, severity?, unset?, also? }`, `allowed` always equal to `allows()`, `unset` always an array when present, no `reason`. Spec: `rubric-prd.md` §12 #88.
+
 **Open questions.**
 
 1. (hamr) `{}` (an action with no `type`) used to allow; now asks via `tools.allowlist.unset`, and with `["*"]` open still allows. Should an action with no `type` and no `tool` deny `tools.invalidTool` always? (Separate; not part of this ruling.)

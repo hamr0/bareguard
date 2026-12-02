@@ -83,7 +83,7 @@ new Gate({
 });
 ```
 
-`gate.allows()` returns `false` for these three unset asks, so a tool menu or a directory grep that filters through it comes back empty, not open. In `rwx` mode set `net` too.
+`gate.allows()` returns `false` for these three unset asks, so a tool menu or a directory grep that filters through it comes back empty, not open. To find out why, `await gate.explain(action)` returns the same answer with the rule and the unset keys (`unset: ["tools.allowlist.unset"]`), still pure. In `rwx` mode set `net` too.
 
 `fs.readScope` and `fs.writeScope` are separate and deny-by-default (unset or `[]` = nothing allowed). Scope roots must be real paths, not symlinks. Detail: [`bareguard.context.md`](bareguard.context.md#gotchas).
 
