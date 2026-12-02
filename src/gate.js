@@ -1029,7 +1029,7 @@ export class Gate {
    * @example
    * import { Gate } from "bareguard";
    * const gate = new Gate({ audit: { path: null } });
-   * const why = await gate.explain("read");
+   * const why = await gate.explain("search");
    * why.allowed;   // false: tools.allowlist is unset
    * why.unset;     // ["tools.allowlist.unset"]
    */

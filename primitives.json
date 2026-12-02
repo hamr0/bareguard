@@ -125,7 +125,7 @@
       "import": "import { Gate } from 'bareguard'",
       "signature": "gate.explain(actionOrName) => Promise<{allowed, outcome, rule, severity?, unset?, also?}>",
       "fails": "Throws exactly when `allows()` would (same path). Initializes the gate on first use, like `allows()`.",
-      "example": "import { Gate } from \"bareguard\";\nconst gate = new Gate({ audit: { path: null } });\nconst why = await gate.explain(\"read\");\nwhy.allowed;   // false: tools.allowlist is unset\nwhy.unset;     // [\"tools.allowlist.unset\"]"
+      "example": "import { Gate } from \"bareguard\";\nconst gate = new Gate({ audit: { path: null } });\nconst why = await gate.explain(\"search\");\nwhy.allowed;   // false: tools.allowlist is unset\nwhy.unset;     // [\"tools.allowlist.unset\"]"
     },
     {
       "name": "Gate#readAudit",

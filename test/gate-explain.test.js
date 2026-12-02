@@ -131,3 +131,13 @@ test("purity: no audit line, no humanChannel call, no budget change, works un-in
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the documented Gate#explain example shows the values it claims", async () => {
+  const prims = JSON.parse(fs.readFileSync(new URL("../primitives.json", import.meta.url), "utf8")).primitives;
+  const entry = (Array.isArray(prims) ? prims : Object.values(prims)).find((p) => p.name === "Gate#explain");
+  assert.ok(entry, "Gate#explain in primitives.json");
+  assert.match(JSON.stringify(entry), /explain\(\\"search\\"\)/);
+  const why = await mk().explain("search");
+  assert.equal(why.allowed, false);
+  assert.deepEqual(why.unset, ["tools.allowlist.unset"]);
+});
