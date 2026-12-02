@@ -85,7 +85,7 @@ function gateForChat(chatId, isOwner) {
   return new Gate({
     runId: chatId,
     budget: { maxCostUsd: isOwner ? 50 : 1 },     // per-principal cap
-    tools:  { allowlist: ["*"] },                 // say what is open: unset asks (ruling #86)
+    tools:  { allowlist: ["*"] },                 // say what is open: unset asks (ruling #86); gate.explain() says why
     humanChannel: async (event) => {
       // event.action._ctx routes the prompt to the right user (Recipe 5)
       return await promptUser(event.action._ctx.chatId, event);

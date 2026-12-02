@@ -3,6 +3,12 @@
 All notable changes to bareguard are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
 
+## [Unreleased]
+
+### Added
+
+- **`gate.explain(actionOrName)` (ruling #88).** A pure query that says WHY: `{ allowed, outcome, rule, severity?, unset?, also? }`. Same input and path as `gate.allows()` (halt check, then the same rule chain): no audit line, no budget change, no `humanChannel` call. `allowed` always equals `allows()` (which is now built on `explain`, so they cannot drift); `rule` is `null` on a plain allow; `unset` is present only for the three unset-area asks (ruling #86) and is always a non-empty array of rule names, with `also` only alongside it; there is no `reason`, on purpose. Nothing existing changes. `primitives.json` gains `Gate#explain`. Spec: `docs/product/rubric-prd.md` §12 #88.
+
 ## [0.41.0] - 2026-12-02
 
 ### Added
