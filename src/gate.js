@@ -1010,15 +1010,47 @@ export class Gate {
    * @returns {Promise<boolean>} true unless a deny decision (or halt) applies. An ask is treated as allowed (released behaviour) EXCEPT the three unset-area asks (`tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset`), for which it is `false`: nobody said that area is open, so `filterTools` hides the tool and a directory-grep `canRead` prunes the file
    */
   async allows(actionOrName) {
+    // One code path with explain(): the two cannot drift. An ask counts as
+    // allowed (released behaviour) EXCEPT the three unset-area asks (ruling #86).
+    return (await this.explain(actionOrName)).allowed;
+  }
+
+  /**
+   * Pure query that says WHY: the same decision `allows()` reads, with the deciding rule. No audit line, budget delta, `humanChannel` call or ordering lock. `allowed` is always what `allows()` returns for the same action and state (`allows()` is built on this method).
+   * @param {import("./types.js").Action|string} actionOrName a full action
+   *   object, or a tool-name string (shorthand for `{ type: name }`), as for `allows()`
+   * @returns {Promise<{allowed:boolean, outcome:"allow"|"deny"|"askHuman", rule:(string|null), severity?:string, unset?:string[], also?:string[]}>}
+   *   a fresh plain (unfrozen) object. `rule` is null on a plain allow. `unset` is present only for an unset-area ask (`tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset`) and is then always a non-empty array; `also` only together with it. There is no `reason`, on purpose: it can echo action content. A halt or terminate is `outcome: "askHuman"`, `severity: "halt"`, `allowed: false`.
+   * @name Gate#explain
+   * @when Reach for this when `gate.allows()` came back `false` and you want to tell the user WHY (for example to name the unset `tools.allowlist` key behind an empty tool menu or an empty directory grep). Pure like `allows()`: safe per file in a grep walk. It is not an authorization gate; call `gate.check()` before executing.
+   * @category gate
+   * @signature gate.explain(actionOrName) => Promise<{allowed, outcome, rule, severity?, unset?, also?}>
+   * @fails Throws exactly when `allows()` would (same path). Initializes the gate on first use, like `allows()`.
+   * @example
+   * import { Gate } from "bareguard";
+   * const gate = new Gate({ audit: { path: null } });
+   * const why = await gate.explain("read");
+   * why.allowed;   // false: tools.allowlist is unset
+   * why.unset;     // ["tools.allowlist.unset"]
+   */
+  async explain(actionOrName) {
     if (!this._initialized) await this.init();
     const action = safeAction(typeof actionOrName === "string" ? { type: actionOrName } : actionOrName);
     const halt = this._haltCheck();
-    if (halt) return false;
-    const decision = await this._stepEval(action);
-    // An ask counts as allowed (released behaviour) EXCEPT the three unset-area
-    // asks (ruling #86): nobody has said this area is open, so filterTools must
-    // hide the tool and a directory-grep canRead must prune, not read.
-    return decision.outcome !== "deny" && !isUnsetAsk(decision);
+    const decision = halt ?? await this._stepEval(action);
+    const unsetAsk = isUnsetAsk(decision);
+    /** @type {any} */
+    const out = {
+      allowed: !halt && decision.outcome !== "deny" && !unsetAsk,
+      outcome: decision.outcome,
+      rule: decision.outcome === "allow" ? null : (decision.rule ?? null),
+    };
+    if (decision.severity !== undefined) out.severity = decision.severity;
+    if (unsetAsk) {
+      out.unset = Array.isArray(decision.unset) ? [...decision.unset] : [decision.rule];
+      if (Array.isArray(decision.also)) out.also = [...decision.also];
+    }
+    return out;
   }
 
   // Main eval entry. Returns terminal { outcome, severity, rule, reason } —
