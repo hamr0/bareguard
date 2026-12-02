@@ -141,3 +141,13 @@ test("the documented Gate#explain example shows the values it claims", async () 
   assert.equal(why.allowed, false);
   assert.deepEqual(why.unset, ["tools.allowlist.unset"]);
 });
+
+test("allows() does not depend on the public explain property", async () => {
+  const g = mk({ tools: { allowlist: ["ok"] } });
+  g.explain = undefined;
+  assert.equal(await g.allows("ok"), true);
+  assert.equal(await g.allows("nope"), true === false); // not in allowlist: deny
+  const u = mk({});
+  u.explain = async () => ({ allowed: true });
+  assert.equal(await u.allows("search"), false); // unset ask stays false
+});

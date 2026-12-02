@@ -1010,9 +1010,9 @@ export class Gate {
    * @returns {Promise<boolean>} true unless a deny decision (or halt) applies. An ask is treated as allowed (released behaviour) EXCEPT the three unset-area asks (`tools.allowlist.unset`, `bash.allow.unset`, `net.allowDomains.unset`), for which it is `false`: nobody said that area is open, so `filterTools` hides the tool and a directory-grep `canRead` prunes the file
    */
   async allows(actionOrName) {
-    // One code path with explain(): the two cannot drift. An ask counts as
+    // One code path with explain() (a private helper, so neither depends on the other's public property): the two cannot drift. An ask counts as
     // allowed (released behaviour) EXCEPT the three unset-area asks (ruling #86).
-    return (await this.explain(actionOrName)).allowed;
+    return (await this._explainDecision(actionOrName)).allowed;
   }
 
   /**
@@ -1034,6 +1034,11 @@ export class Gate {
    * why.unset;     // ["tools.allowlist.unset"]
    */
   async explain(actionOrName) {
+    return this._explainDecision(actionOrName);
+  }
+
+  // Shared by allows() and explain(): the one decision path (ruling #88).
+  async _explainDecision(actionOrName) {
     if (!this._initialized) await this.init();
     const action = safeAction(typeof actionOrName === "string" ? { type: actionOrName } : actionOrName);
     const halt = this._haltCheck();
