@@ -425,7 +425,7 @@ test("vocabulary: itemShape is the last rule, lists every kind and each option; 
   const v = rubricVocabulary.rules.itemShape;
   assert.equal(Object.keys(rubricVocabulary.rules).at(-1), "itemShape");
   assert.deepEqual(v.fields.fields.common.kind.enum, ["text", "number", "oneOf", "money", "date", "time", "url", "boolean", "object", "list"]);
-  assert.deepEqual(Object.keys(v.fields.fields.kinds.number), ["min", "max", "gt", "lt", "fromText"]);
+  assert.deepEqual(Object.keys(v.fields.fields.kinds.number), ["min", "max", "gt", "lt", "fromText", "quantity"]);
   assert.equal(v.fields.fields.maxFields, 50);
   assert.equal(v.fields.fields.maxTotalFields, 200);
   assert.equal(v.fields.fields.maxObjectDepth, 2);
