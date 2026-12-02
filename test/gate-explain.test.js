@@ -45,6 +45,25 @@ test("parity: explain().allowed === allows() across a config x action matrix", a
   }
 });
 
+test("parity: explain() throws exactly when allows() throws, else same allowed", async () => {
+  const hostile = { type: "read", get path() { throw new Error("boom"); } };
+  for (const [name, cfg] of Object.entries(CONFIGS)) {
+    const g = mk(cfg);
+    for (const input of [null, hostile]) {
+      let e, al, eErr, aErr;
+      try { e = await g.explain(input); } catch (err) { eErr = err; }
+      try { al = await g.allows(input); } catch (err) { aErr = err; }
+      assert.equal(!!eErr, !!aErr, `${name} throw parity`);
+      if (eErr) {
+        assert.equal(eErr.constructor, aErr.constructor, `${name} error type`);
+        assert.equal(eErr.message, aErr.message, `${name} error message`);
+      } else {
+        assert.equal(e.allowed, al, `${name} allowed`);
+      }
+    }
+  }
+});
+
 test("parity: budget-halted and terminated gates", async () => {
   const b = mk({ tools: { allowlist: ["*"] }, budget: { maxCostUsd: 1 } });
   await b.init();
@@ -146,7 +165,7 @@ test("allows() does not depend on the public explain property", async () => {
   const g = mk({ tools: { allowlist: ["ok"] } });
   g.explain = undefined;
   assert.equal(await g.allows("ok"), true);
-  assert.equal(await g.allows("nope"), true === false); // not in allowlist: deny
+  assert.equal(await g.allows("nope"), false); // not in allowlist: deny
   const u = mk({});
   u.explain = async () => ({ allowed: true });
   assert.equal(await u.allows("search"), false); // unset ask stays false

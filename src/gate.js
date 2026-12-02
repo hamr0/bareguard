@@ -1016,7 +1016,7 @@ export class Gate {
   }
 
   /**
-   * Pure query that says WHY: the same decision `allows()` reads, with the deciding rule. No audit line, budget delta, `humanChannel` call or ordering lock. `allowed` is always what `allows()` returns for the same action and state (`allows()` is built on this method).
+   * Pure query that says WHY: the same decision `allows()` reads, with the deciding rule. No audit line, budget delta, `humanChannel` call or ordering lock. `allowed` is always what `allows()` returns for the same action and state (`allows()` and this method share one private decision path, so they cannot drift; replacing `gate.explain` does not change `allows()`).
    * @param {import("./types.js").Action|string} actionOrName a full action
    *   object, or a tool-name string (shorthand for `{ type: name }`), as for `allows()`
    * @returns {Promise<{allowed:boolean, outcome:"allow"|"deny"|"askHuman", rule:(string|null), severity?:string, unset?:string[], also?:string[]}>}
