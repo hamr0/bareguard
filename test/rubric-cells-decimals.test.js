@@ -214,6 +214,46 @@ test("createRubric: a found needle must read as a number in the column's style",
   bad(f("99,90"), /needle must read as a number when valueKind is number/);
 });
 
+// --- found valueKind number flags unreadable cells (ruling #89 amendment, 2026-12-06) ------------------------------------
+
+test("found number over comma cells without decimals is red unreadable-cell, whatever the claim", async () => {
+  const f = cells("found", { column: "Amount", needle: "99.90", valueKind: "number" });
+  for (const value of [false, true]) {
+    const r = await step(f, { c: { value } });
+    assert.equal(r.verdict, "red", String(value));
+    const g = r.gaps.find((x) => x.kind === "unreadable-cell");
+    assert.ok(g, JSON.stringify(r.gaps));
+    assert.deepEqual(g.items, ["2:Amount", "3:Amount", "4:Amount", "5:Amount", "6:Amount"]);
+  }
+});
+
+test("found number: the same column WITH decimals reads, green with the right claim, red with the wrong one", async () => {
+  const f = cells("found", { column: "Amount", needle: "99,90", valueKind: "number", decimals: COMMA });
+  assert.equal((await step(f, { c: { value: true } })).verdict, "green");
+  assert.equal((await step(f, { c: { value: false } })).verdict, "red");
+});
+
+test("found number: a blank cell is skipped, readable numbers behave as before", async () => {
+  const t = mk(["Amount"], [["5"], [""], ["7.5"]]);
+  const f = cells("found", { column: "Amount", needle: "7.5", valueKind: "number" });
+  assert.equal((await step(f, { c: { value: true } }, { t })).verdict, "green");
+  assert.equal((await step(f, { c: { value: false } }, { t })).verdict, "red");
+});
+
+test("found number: one text cell is red unreadable-cell naming its row, even when the needle is found elsewhere", async () => {
+  const t = mk(["Amount"], [["5"], ["abc"], ["7.5"]]);
+  const r = await step(cells("found", { column: "Amount", needle: "7.5", valueKind: "number" }), { c: { value: true } }, { t });
+  assert.equal(r.verdict, "red");
+  assert.deepEqual(r.gaps.find((x) => x.kind === "unreadable-cell")?.items, ["3:Amount"]);
+});
+
+test("found text kind is unchanged: unreadable-looking cells are plain text, no unreadable-cell", async () => {
+  const f = cells("found", { column: "Amount", needle: "99,90" });
+  assert.equal((await step(f, { c: { value: true } })).verdict, "green");
+  const r = await step(cells("found", { column: "Amount", needle: "99.90" }), { c: { value: false } });
+  assert.equal(r.verdict, "green");
+});
+
 // --- the surface: vocabulary, schema, checkTables, the worked example ------------------------------------------------
 
 test("vocabulary: decimals is listed per op that reads a number, marked as a column field, and its closed list is published", () => {

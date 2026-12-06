@@ -421,3 +421,7 @@ Not read as a number, so no style: `count`, `countEmpty`, `duplicates`, `groupTo
 ### 12.5 Surface
 
 `rubricVocabulary`: the field `decimals` on every op that accepts it (type `decimal-list`), `columnAt: "each.column"`, and `cells.decimals` (the closed style list). `checkSchema` offers `decimals` as an array of `{ column (enum of the headers), decimal (enum) }`. `checkTables` finds the entry's column by `columnAt` like `dateFormats`. A worked example is tested green.
+
+### 12.6 Amendment (2026-12-06): `found` with `valueKind: "number"` flags unreadable cells
+
+A fix of a fake green, found by bareloop in testing (hamr, 2026-12-06). `found` treated a cell it could not read as "not that number", so on a comma column without `decimals` the needle `99.90` with claim `false` was green. Now `found` with `valueKind: "number"` follows the other number ops: a blank cell is skipped; a non-blank cell that does not read is `unreadable-cell` (items `<row>:<column>`), red even when the needle is found elsewhere (like `sum` and `uniqueCount`). Every row is scanned, so every unreadable cell is reported. `valueKind: "text"` is unchanged.

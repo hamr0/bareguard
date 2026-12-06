@@ -954,7 +954,14 @@ function runCells(plan, env, ctx) {
       let hit = false;
       for (const r of rows) {
         const s = r.cells[i];
-        if (kind === "number" ? readCellNumberAs(s, dec) === want : s === plan.needle) { hit = true; break; }
+        if (kind !== "number") {
+          if (s === plan.needle) { hit = true; break; }
+          continue;
+        }
+        if (isBlank(s)) continue;
+        const v = readCellNumberAs(s, dec);
+        if (v === null) unread(ctx, `${r.rowNumber}:${plan.column}`);
+        else if (v === want) hit = true;
       }
       const c = need(claim, "value");
       if (typeof c !== "boolean") throw new Bad("claim-malformed", "value");
