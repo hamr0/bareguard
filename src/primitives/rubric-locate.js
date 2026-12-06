@@ -9,6 +9,7 @@
 // 0-9 only. Number and money values are EXACT decimals ({neg, int, frac} digit strings), never IEEE floats.
 
 import { normalizeForQuote, clip, carriesOnEdgesAt } from "./rubric.js";
+import { isDigit, parseGrammar, normDec, decToString } from "./rubric-decimal.js";
 import { isRealDay, monthTable, customMonthTable, MONTH_NAME_MAX } from "./rubric-months.js";
 
 const MAX_ITEMS = 20; // list bound inside a gap (same as rubric.js)
@@ -18,99 +19,11 @@ const isCurrencyCode = (c) => CURRENCY.has(String.fromCharCode(c)); // ANY of $ 
 
 // --- character classes -------------------------------------------------------
 
-const isDigit = (c) => c >= 48 && c <= 57;
 const isLetter = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 const isWs = (c) => c === 32 || (c >= 9 && c <= 13);
 
-// --- exact decimals ----------------------------------------------------------
-
-/**
- * Parse text[a, b) as the numeric-run grammar `D+ ( "," D D D )* ( "." D+ )?` (first group 1-3 digits when
- * any "," is present, later groups exactly 3, at most one ".", then at least one digit). Null = malformed.
- * Returns an unsigned, normalized decimal {neg:false, int, frac}.
- */
-export function parseGrammar(text, a, b, comma = false) {
-  if (comma) return parseGrammarComma(text, a, b);
-  let i = a;
-  while (i < b && isDigit(text.charCodeAt(i))) i++;
-  const first = i - a;
-  if (first === 0) return null;
-  let int;
-  if (i < b && text.charCodeAt(i) === 44) {
-    if (first > 3) return null;
-    const parts = [text.slice(a, i)];
-    while (i < b && text.charCodeAt(i) === 44) {
-      if (i + 4 > b) return null; // need ",ddd" fully inside the run
-      for (let k = 1; k <= 3; k++) if (!isDigit(text.charCodeAt(i + k))) return null;
-      if (i + 4 < b && isDigit(text.charCodeAt(i + 4))) return null; // a 4th digit in the group
-      parts.push(text.slice(i + 1, i + 4));
-      i += 4;
-    }
-    int = parts.join("");
-  } else {
-    int = text.slice(a, i);
-  }
-  let frac = "";
-  if (i < b) {
-    if (text.charCodeAt(i) !== 46) return null;
-    const f = i + 1;
-    if (f >= b) return null;
-    for (let k = f; k < b; k++) if (!isDigit(text.charCodeAt(k))) return null;
-    frac = text.slice(f, b);
-  }
-  return normDec(false, int, frac);
-}
-
-/**
- * RULED #68, `decimal: ","`: the mirrored grammar `D+ | D{1,3} (SEP D{3})+` then optionally `"," D+`, SEP being "." or a single space, ONE
- * kind per run (mixing is malformed). The first group is 1-3 digits when grouped, later groups exactly 3. Null = malformed.
- */
-function parseGrammarComma(text, a, b) {
-  let i = a;
-  while (i < b && isDigit(text.charCodeAt(i))) i++;
-  const first = i - a;
-  if (first === 0) return null;
-  let int;
-  const sep = text.charCodeAt(i);
-  if (i < b && (sep === 46 || sep === 32)) {
-    if (first > 3) return null;
-    const parts = [text.slice(a, i)];
-    while (i < b && text.charCodeAt(i) === sep) {
-      if (i + 4 > b) return null; // need SEP + ddd fully inside the run
-      for (let k = 1; k <= 3; k++) if (!isDigit(text.charCodeAt(i + k))) return null;
-      if (i + 4 < b && isDigit(text.charCodeAt(i + 4))) return null; // a 4th digit in the group
-      parts.push(text.slice(i + 1, i + 4));
-      i += 4;
-    }
-    int = parts.join("");
-  } else {
-    int = text.slice(a, i);
-  }
-  let frac = "";
-  if (i < b) {
-    if (text.charCodeAt(i) !== 44) return null; // after the grouping only the decimal comma may follow (this also refuses a mixed SEP)
-    const f = i + 1;
-    if (f >= b) return null;
-    for (let k = f; k < b; k++) if (!isDigit(text.charCodeAt(k))) return null;
-    frac = text.slice(f, b);
-  }
-  return normDec(false, int, frac);
-}
-
-function normDec(neg, int, frac) {
-  let s = 0;
-  while (s < int.length - 1 && int.charCodeAt(s) === 48) s++;
-  if (s > 0) int = int.slice(s);
-  let e = frac.length;
-  while (e > 0 && frac.charCodeAt(e - 1) === 48) e--;
-  if (e < frac.length) frac = frac.slice(0, e);
-  if (int === "0" && frac === "") neg = false; // -0 equals 0
-  return { neg, int, frac };
-}
-
-export function decToString(d) {
-  return (d.neg ? "-" : "") + d.int + (d.frac ? "." + d.frac : "");
-}
+// --- exact decimals: the grammar readers live in rubric-decimal.js (a leaf module, so rubric-cells.js can use them without an import cycle) ---
+export { parseGrammar, decToString };
 
 function cmpMag(a, b) {
   if (a.int.length !== b.int.length) return a.int.length < b.int.length ? -1 : 1;

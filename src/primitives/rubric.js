@@ -18,7 +18,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { resolveWithSymlinks, findSymlinkComponent, within, norm } from "./fs.js";
-import { evaluate, makeEnv, tableShaOf, signedProblem, ruleFieldNames, CELLS_RULES, CELLS_GAP_KINDS, FIELD_DOCS, VOCAB_OPS, EXAMPLE_TABLES, DATE_FORMATS, TABLE_MAX_CELLS, TABLE_MAX_CHARS, CLAIM_MAX } from "./rubric-cells.js";
+import { evaluate, makeEnv, tableShaOf, signedProblem, ruleFieldNames, CELLS_RULES, CELLS_GAP_KINDS, FIELD_DOCS, VOCAB_OPS, EXAMPLE_TABLES, DECIMALS_EXAMPLE, DATE_FORMATS, DECIMAL_STYLES, TABLE_MAX_CELLS, TABLE_MAX_CHARS, CLAIM_MAX } from "./rubric-cells.js";
 import { evalItemShape, resolveItemPath, cleanPiece, COMPARE_KINDS, UNIQUE_KINDS } from "./rubric-item-shape.js";
 import { MONTH_LANGS, MONTH_NAME_MAX } from "./rubric-months.js";
 import { parseBound, compareBounds, decideQuote, parseClaimValue, displayCanon, parseClaimText, textPresent, textAfter, textSpanPresent, textSpanAfter } from "./rubric-locate.js";
@@ -1721,6 +1721,8 @@ export const rubricVocabulary = deepFreeze({
     tableMaxChars: TABLE_MAX_CHARS, // UTF-16 units over the cells and header of one table; over it = red `table-too-large`
     claimMaxEntries: CLAIM_MAX, // entries of one claim list or map; over it = red `claim-too-large`
     dateFormats: [...DATE_FORMATS], // the closed list a `dateFormats` entry may name
+    decimals: [...DECIMAL_STYLES], // the closed list a `decimals` entry's `decimal` may name (RULED #89)
+    decimalsExample: JSON.parse(JSON.stringify(DECIMALS_EXAMPLE)), // a worked `decimals` check + its step output, against exampleTables.e (signed in spec.inputs); runs green
   },
   checkpoint: {
     gating: { type: "boolean", required: true },

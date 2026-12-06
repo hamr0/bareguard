@@ -11,6 +11,7 @@
 
 import { createHash } from "node:crypto";
 import { EN_MONTHS_3, isRealDay } from "./rubric-months.js";
+import { parseGrammar, decToString } from "./rubric-decimal.js";
 
 // --- constants ---------------------------------------------------------------
 
@@ -32,6 +33,7 @@ const MONEY_TOL = 0.005; // default absolute tolerance of a float op: a claim ro
 const FLOAT_SLACK = 1e-9; // relative slack for float noise only
 
 export const DATE_FORMATS = Object.freeze(["YYYY-MM-DD", "DD/MM/YYYY", "MM/DD/YYYY", "D MMM YYYY"]);
+export const DECIMAL_STYLES = Object.freeze([".", ","]); // the closed list a `decimals` entry may name (RULED #89)
 const MONTHS = EN_MONTHS_3; // the shared module owns the table; this reader stays English 3-letter only
 
 // --- readers (SemVer surface: changing them changes verdicts) ------------------
@@ -47,6 +49,30 @@ export function readCellNumber(s) {
   if (!NUM_RE.test(t)) return null;
   const n = Number(t.replace(/[$€£,]/g, ""));
   return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * RULED #89, decimal style ",": one clean number piece (no trimming): optional sign, optional glued `$ € £`, then the `cited` comma grammar
+ * (ruling #68, `parseGrammar`: `D+` or `D{1,3}(SEP D{3})+`, SEP "." or one space, one kind per run, then optional `,D+`). Null = unreadable.
+ * @param {string} piece @returns {number|null}
+ */
+export function readCommaNumber(piece) {
+  let a = 0;
+  let neg = false;
+  if (piece[0] === "+" || piece[0] === "-") {
+    neg = piece[0] === "-";
+    a = 1;
+  }
+  if ("$€£".includes(piece[a] ?? "x")) a++;
+  const d = parseGrammar(piece, a, piece.length, true);
+  if (d === null) return null;
+  const n = Number(decToString(d));
+  return Number.isFinite(n) ? (neg ? -n : n) : null;
+}
+/** A cell as a number in the column's signed style: "," = the comma reader (trimmed like the dot reader), "." or no entry = `readCellNumber`. */
+function readCellNumberAs(s, decimal) {
+  if (decimal !== ",") return readCellNumber(s);
+  return typeof s === "string" ? readCommaNumber(s.trim()) : null;
 }
 
 const isBlank = (s) => s.trim() === "";
@@ -164,14 +190,18 @@ const OPS = {
 };
 // every op that takes a `where` may use a date condition, which needs the column's signed format
 for (const ops of Object.values(OPS)) for (const d of Object.values(ops)) if ([...d.req, ...d.opt].includes("where") && ![...d.req, ...d.opt].includes("dateFormats")) d.opt.push("dateFormats");
+// RULED #89: every op that can read a number column takes `decimals` (the ops with a `where` may have a number condition; these six read one directly)
+const NUMBER_OPS = new Set(["sum", "average", "found", "lookup", "uniqueCount", "allNumbers"]);
+for (const ops of Object.values(OPS)) for (const [name, d] of Object.entries(ops)) if ([...d.req, ...d.opt].includes("where") || NUMBER_OPS.has(name)) d.opt.push("decimals");
 const COMMON = { cells: ["table", "claim", "op"], table: ["table", "op"], diff: ["before", "after", "keyColumn", "op"] };
 const CMP_NUM = ["gt", "gte", "lt", "lte", "eq", "between"];
 const CMP_DATE = ["before", "after", "dateBetween", "dateOn"];
 const CMP_ALL = [...CMP_NUM, ...CMP_DATE, "equals", "empty", "notEmpty"];
 const FNS = ["add", "sub", "mul", "div", "pct"];
 const MAX_DATE_FORMATS = 50; // entries of a `dateFormats` list
+const MAX_DECIMALS = 50; // entries of a `decimals` list (same value, its own name: the two lists are separate caps)
 /** The bounds the validator enforces, for the schema builder (never a second list: `checkSchema` reads these). */
-export const SIGNED_LIMITS = Object.freeze({ conds: MAX_CONDS, bands: MAX_BANDS, dateFormats: MAX_DATE_FORMATS, keys: MAX_KEYS, name: MAX_NAME, signed: MAX_SIGNED });
+export const SIGNED_LIMITS = Object.freeze({ conds: MAX_CONDS, bands: MAX_BANDS, dateFormats: MAX_DATE_FORMATS, decimals: MAX_DECIMALS, keys: MAX_KEYS, name: MAX_NAME, signed: MAX_SIGNED });
 /** `where` comparisons by what they take: `value` (number, date or text), `lo` + `hi` (between, dateBetween), or nothing. From the constants the validator uses. */
 export const CMP_KINDS = Object.freeze({ number: Object.freeze([...CMP_NUM]), date: Object.freeze([...CMP_DATE]), text: Object.freeze(["equals"]), none: Object.freeze(["empty", "notEmpty"]) });
 export const CMP_LIST = Object.freeze([...CMP_ALL]);
@@ -273,6 +303,7 @@ export const FIELD_DOCS = {
   result: { ...COL, required: false, description: "row math: the column that must hold the result (a blank result is red result-empty)" },
   asOf: { type: "date", required: false, description: 'a signed fixed date "YYYY-MM-DD" (never the clock)' },
   dateFormats: { type: "date-format-list", required: false, description: `[{ column, format }]: the format of every date column the check reads, one entry per column, format one of ${DATE_FORMATS.map((f) => JSON.stringify(f)).join(" | ")}; exactly the date columns the check uses` },
+  decimals: { type: "decimal-list", required: false, description: `[{ column, decimal }]: the decimal style of a number column, one entry per column, decimal one of ${DECIMAL_STYLES.map((f) => JSON.stringify(f)).join(" | ")}. A column with no entry reads as before ("." style: 1,250.50). With "," a number is 1.250,50 or 1 250,50 (SEP "." or one space, one kind per cell) or 12,5 (a comma is always the decimal point; 12,500 is 12.5). Only columns the check reads as numbers (where number conditions, column, needle, keyColumn with valueKind number, a, b, result); never a date column. Signed values and claims stay JS numbers` },
   bands: { type: "band-list", required: false, description: `1-${MAX_BANDS} bands { name, gt | gte, lt | lte } with unique names and no overlap; a row in no band is red no-band` },
   from: { type: "cell", required: false, description: "{ column, row }: a date cell (row >= 2)" },
   to: { type: "cell", required: false, description: "{ column, row }: a date cell (row >= 2)" },
@@ -284,7 +315,7 @@ export const FIELD_DOCS = {
 // validateSigned / runCells / runDiff): "self" = the field value (`b` also admits { const }), "self.column" = `<field>.column`,
 // "each.column" = `<field>[].column`, "each" = every element. Every other string field (needle, keyValue, exceptKeys, bands[].name, claim,
 // table, before, after, id, text) is a VALUE or a name, not a header. One table beside FIELD_DOCS: a field cannot be marked and undocumented.
-const COLUMN_AT = { column: "self", keyColumn: "self", groupColumn: "self", result: "self", a: "self", b: "self", from: "self.column", to: "self.column", cell: "self.column", where: "each.column", dateFormats: "each.column", columns: "each" };
+const COLUMN_AT = { column: "self", keyColumn: "self", groupColumn: "self", result: "self", a: "self", b: "self", from: "self.column", to: "self.column", cell: "self.column", where: "each.column", dateFormats: "each.column", decimals: "each.column", columns: "each" };
 for (const [k, at] of Object.entries(COLUMN_AT)) {
   if (!Object.hasOwn(FIELD_DOCS, k)) throw new Error(`rubric-cells: columnAt names undocumented field ${k}`);
   /** @type {any} */ (FIELD_DOCS)[k].columnAt = at;
@@ -351,12 +382,22 @@ export const EXAMPLE_TABLES = {
     { rowNumber: 3, cells: ["a2", "300", "", "2026-10-20", "rent", "300"] },
     { rowNumber: 4, cells: ["a3", "50", "5", "2026-10-31", "food", "55"] },
   ] },
+  e: { header: ["Id", "Amount"], rows: [
+    { rowNumber: 2, cells: ["a1", "1.250,50"] },
+    { rowNumber: 3, cells: ["a2", "99,90"] },
+    { rowNumber: 4, cells: ["a3", "12,5"] },
+  ] },
   a: { header: EX_HEADER, rows: [
     { rowNumber: 2, cells: ["a1", "600", "60", "2026-10-01", "food", "660"] },
     { rowNumber: 3, cells: ["a2", "300", "30", "2026-10-20", "rent", "330"] },
     { rowNumber: 4, cells: ["a3", "50", "5", "2026-10-31", "food", "55"] },
   ] },
 };
+/** RULED #89: the worked `decimals` example (its own table `e`, a "," style column), run green by test/rubric-cells-decimals.test.js. */
+export const DECIMALS_EXAMPLE = Object.freeze({
+  check: { id: "ex-decimals", rule: "cells", table: "e", claim: "answer", op: "sum", column: "Amount", decimals: [{ column: "Amount", decimal: "," }] },
+  output: { answer: { value: 1362.9 } },
+});
 function example(rule, op) {
   const e = EXAMPLES[rule][op];
   const base = rule === "cells" ? { table: "t", claim: "answer" } : rule === "table" ? { table: "t" } : { before: "t", after: "a", keyColumn: "Id" };
@@ -427,6 +468,35 @@ function checkConds(v, path) {
       if (lo > hi) throw new Invalid(`${p}.lo`, "must be <= hi");
     } else if (valued) chk(c.value, `${p}.value`);
   });
+}
+function checkDecimals(v, path) {
+  if (!Array.isArray(v) || v.length < 1 || v.length > MAX_DECIMALS) throw new Invalid(path, `must be a list of 1-${MAX_DECIMALS} { column, decimal }`);
+  v.forEach((e, i) => {
+    const p = `${path}[${i}]`;
+    if (!plain(e)) throw new Invalid(p, "must be { column, decimal }");
+    onlyKeys(e, ["column", "decimal"], p);
+    nameStr(e.column, `${p}.column`);
+    if (!DECIMAL_STYLES.includes(e.decimal)) throw new Invalid(`${p}.decimal`, `must be one of ${DECIMAL_STYLES.map((f) => JSON.stringify(f)).join(", ")}`);
+  });
+  if (new Set(v.map((e) => e.column)).size !== v.length) throw new Invalid(path, "must hold one entry per column");
+}
+/** The signed decimal style of a column ("." when the check signs none). Reads a validated check. */
+const decOf = (c, column) => (Array.isArray(c.decimals) ? c.decimals.find((e) => e.column === column)?.decimal : undefined);
+/** The columns a check reads as NUMBERS (RULED #89, cells-prd §12.3): the one place that says where a `decimals` entry applies. */
+function numberColumns(c) {
+  const used = new Set();
+  if (Array.isArray(c.where)) for (const w of c.where) if (CMP_NUM.includes(w.cmp)) used.add(w.column);
+  const op = c.op;
+  if (["sum", "sumIf", "average", "averageIf", "median", "min", "max", "topN", "groupTotals", "percentOfTotal", "allNumbers"].includes(op)) used.add(c.column);
+  if ((op === "found" || op === "lookup" || op === "uniqueCount") && c.valueKind === "number") used.add(c.column);
+  if (op === "band" && c.asOf === undefined) used.add(c.column);
+  if (op === "rows" && c.valueKind === "number" && c.keyColumn !== undefined) used.add(c.keyColumn);
+  if (op === "rowMath" || op === "newColumnRule") {
+    used.add(c.a);
+    if (typeof c.b === "string") used.add(c.b);
+    used.add(c.result);
+  }
+  return used;
 }
 function checkBands(v, path) {
   if (!Array.isArray(v) || v.length < 1 || v.length > MAX_BANDS) throw new Invalid(path, `must be a list of 1-${MAX_BANDS} bands`);
@@ -522,12 +592,13 @@ export function validateSigned(rule, c) {
   if (c.b !== undefined) checkOperand(c.b, "b", true);
   for (const k of ["from", "to", "cell"]) if (c[k] !== undefined) cellAddr(c[k], k);
   if (c.dateFormats !== undefined) checkDateFormats(c.dateFormats, "dateFormats");
+  if (c.decimals !== undefined) checkDecimals(c.decimals, "decimals");
   if (c.columns !== undefined) stringList(c.columns, "columns", 0);
   if (c.exceptKeys !== undefined) stringList(c.exceptKeys, "exceptKeys", 0);
   if (c.text !== undefined && typeof c.text !== "string") throw new Invalid("text", "must be a string (the signer's explanation)");
 
   // op-specific conditions
-  if (op === "found" && c.valueKind === "number" && readCellNumber(c.needle) === null) throw new Invalid("needle", "must read as a number when valueKind is number");
+  if (op === "found" && c.valueKind === "number" && readCellNumberAs(c.needle, decOf(c, c.column)) === null) throw new Invalid("needle", "must read as a number when valueKind is number");
   if (op === "rows" && c.valueKind !== undefined && c.keyColumn === undefined) throw new Invalid("valueKind", "applies to the keys form: sign a keyColumn");
   if (op === "daysSince") {
     if ((c.cell === undefined) === (c.column === undefined)) throw new Invalid("cell", "daysSince needs exactly one of cell, column");
@@ -551,6 +622,15 @@ export function validateSigned(rule, c) {
   const have = new Set((c.dateFormats ?? []).map((e) => e.column));
   for (const col of used) if (!have.has(col)) throw new Invalid("dateFormats", `has no entry for date column ${JSON.stringify(col.length > 60 ? `${col.slice(0, 60)}...` : col)}`);
   for (const col of have) if (!used.has(col)) throw new Invalid("dateFormats", `has an entry for column ${JSON.stringify(col.length > 60 ? `${col.slice(0, 60)}...` : col)}, which the check does not read as a date`);
+  // RULED #89: every decimals entry must name a column the check reads as a number, and a column is read one way (never also a date column)
+  if (c.decimals !== undefined) {
+    const nums = numberColumns(c);
+    for (const e of c.decimals) {
+      const shown = JSON.stringify(e.column.length > 60 ? `${e.column.slice(0, 60)}...` : e.column);
+      if (!nums.has(e.column)) throw new Invalid("decimals", `has an entry for column ${shown}, which the check does not read as a number`);
+      if (have.has(e.column)) throw new Invalid("decimals", `has an entry for column ${shown}, which is also a date column`);
+    }
+  }
 }
 
 /**
@@ -669,7 +749,7 @@ function fmtOf(plan, column) {
 }
 function compileConds(t, plan) {
   return (plan.where ?? []).map((c) => {
-    const o = { i: colIdx(t, c.column), cmp: c.cmp, col: c.column, value: c.value, lo: c.lo, hi: c.hi };
+    const o = { i: colIdx(t, c.column), cmp: c.cmp, col: c.column, value: c.value, lo: c.lo, hi: c.hi, dec: decOf(plan, c.column) };
     if (CMP_DATE.includes(c.cmp)) {
       o.fmt = fmtOf(plan, c.column);
       if (c.cmp === "dateBetween") { o.lo = readIso(c.lo); o.hi = readIso(c.hi); } else o.value = readIso(c.value);
@@ -686,7 +766,7 @@ function matchRow(row, conds, ctx) {
     else if (c.cmp === "equals") ok = s === c.value; // exact: no trim, no case folding, no wildcards
     else if (isBlank(s)) ok = false; // a blank never satisfies a number or date condition
     else if (CMP_NUM.includes(c.cmp)) {
-      const n = readCellNumber(s);
+      const n = readCellNumberAs(s, c.dec);
       if (n === null) { unread(ctx, `${row.rowNumber}:${c.col}`); ok = false; }
       else ok = c.cmp === "gt" ? n > c.value : c.cmp === "gte" ? n >= c.value : c.cmp === "lt" ? n < c.value : c.cmp === "lte" ? n <= c.value : c.cmp === "eq" ? n === c.value : n >= c.lo && n <= c.hi;
     } else {
@@ -703,12 +783,12 @@ function scoped(t, plan) {
   return r === undefined ? t.rows : t.rows.filter((x) => x.rowNumber >= r.from && x.rowNumber <= r.to);
 }
 /** Non-blank numbers of column over rows; a non-blank non-number is recorded as unreadable (red). */
-function numbers(rows, i, col, ctx) {
+function numbers(rows, i, col, ctx, dec) {
   const out = [];
   for (const r of rows) {
     const s = r.cells[i];
     if (isBlank(s)) continue;
-    const v = readCellNumber(s);
+    const v = readCellNumberAs(s, dec);
     if (v === null) unread(ctx, `${r.rowNumber}:${col}`);
     else out.push({ row: r.rowNumber, v });
   }
@@ -851,7 +931,7 @@ function runCells(plan, env, ctx) {
       const i = col();
       const conds = compileConds(t, plan);
       const claim = claimOf(["value"]);
-      const vs = numbers(conds.length ? matched(conds) : rows, i, plan.column, ctx).map((x) => x.v);
+      const vs = numbers(conds.length ? matched(conds) : rows, i, plan.column, ctx, decOf(plan, plan.column)).map((x) => x.v);
       const c = scalar(claim);
       if (op === "sum" || op === "sumIf") return compareScalar(ctx, c, sumOf(vs), tol, true);
       if (!vs.length) return gap(ctx, "no-values");
@@ -869,11 +949,12 @@ function runCells(plan, env, ctx) {
       const i = col();
       const claim = claimOf(["value"]);
       const kind = plan.valueKind ?? "text";
-      const want = kind === "number" ? readCellNumber(plan.needle) : null;
+      const dec = decOf(plan, plan.column);
+      const want = kind === "number" ? readCellNumberAs(plan.needle, dec) : null;
       let hit = false;
       for (const r of rows) {
         const s = r.cells[i];
-        if (kind === "number" ? readCellNumber(s) === want : s === plan.needle) { hit = true; break; }
+        if (kind === "number" ? readCellNumberAs(s, dec) === want : s === plan.needle) { hit = true; break; }
       }
       const c = need(claim, "value");
       if (typeof c !== "boolean") throw new Bad("claim-malformed", "value");
@@ -892,7 +973,7 @@ function runCells(plan, env, ctx) {
       const cell = hits[0].cells[i];
       const c = need(claim, "value");
       if (kind === "number") {
-        const n = readCellNumber(cell);
+        const n = readCellNumberAs(cell, decOf(plan, plan.column));
         if (n === null) return gap(ctx, "lookup-unreadable", [hits[0].rowNumber]);
         return compareScalar(ctx, claimNumber(c), n, tol, true);
       }
@@ -923,11 +1004,12 @@ function runCells(plan, env, ctx) {
       if (claim.keys === undefined) throw new Bad("claim-missing", "rows|keys");
       if (kcol < 0) throw new Bad("claim-malformed", "keys");
       const number = plan.valueKind === "number";
+      const kdec = decOf(plan, plan.keyColumn);
       const pool = new Map(); // key -> count among the true rows
       const poolRows = new Map();
       for (const r of trueRows) {
         const s = r.cells[kcol];
-        const key = number ? readCellNumber(s) : s;
+        const key = number ? readCellNumberAs(s, kdec) : s;
         if (key === null) { unread(ctx, `${r.rowNumber}:${plan.keyColumn}`); continue; }
         pool.set(key, (pool.get(key) ?? 0) + 1);
         (poolRows.get(key) ?? poolRows.set(key, []).get(key)).push(r.rowNumber);
@@ -960,7 +1042,7 @@ function runCells(plan, env, ctx) {
       const claim = claimOf(["rows", "values"]);
       // Both forms in one claim is ambiguous (the old code graded values and ignored rows): red claim-malformed pointing at the second field, before any other outcome.
       if (claim.rows !== undefined && claim.values !== undefined) throw new Bad("claim-malformed", "values");
-      const vs = numbers(conds.length ? matched(conds) : rows, i, plan.column, ctx);
+      const vs = numbers(conds.length ? matched(conds) : rows, i, plan.column, ctx, decOf(plan, plan.column));
       vs.sort((a, b) => (order === "desc" ? b.v - a.v : a.v - b.v));
       if (vs.length < n) return gap(ctx, "fewer-than-n", undefined, { measured: vs.length });
       const cut = vs[n - 1].v;
@@ -1010,7 +1092,7 @@ function runCells(plan, env, ctx) {
         const s = r.cells[i];
         if (isBlank(s)) continue;
         if (number) {
-          const n = readCellNumber(s);
+          const n = readCellNumberAs(s, decOf(plan, plan.column));
           if (n === null) unread(ctx, `${r.rowNumber}:${plan.column}`);
           else set.add(n);
         } else set.add(s);
@@ -1059,12 +1141,13 @@ function runCells(plan, env, ctx) {
       const conds = compileConds(t, plan);
       const claim = claimOf(["totals"]);
       const base = conds.length ? matched(conds) : rows;
+      const dec = decOf(plan, plan.column);
       const tot = new Map();
       const firstRow = new Map(); // group -> its first row number (a gap names the row, never the group text)
       for (const r of base) {
         const s = r.cells[i];
         if (isBlank(s)) continue;
-        const n = readCellNumber(s);
+        const n = readCellNumberAs(s, dec);
         if (n === null) { unread(ctx, `${r.rowNumber}:${plan.column}`); continue; }
         const key = r.cells[g];
         if (!tot.has(key)) firstRow.set(key, r.rowNumber);
@@ -1095,8 +1178,8 @@ function runCells(plan, env, ctx) {
       const i = col();
       const conds = compileConds(t, plan);
       const claim = claimOf(["value"]);
-      const all = sumOf(numbers(rows, i, plan.column, ctx).map((x) => x.v));
-      const part = sumOf(numbers(matched(conds), i, plan.column, ctx).map((x) => x.v));
+      const all = sumOf(numbers(rows, i, plan.column, ctx, decOf(plan, plan.column)).map((x) => x.v));
+      const part = sumOf(numbers(matched(conds), i, plan.column, ctx, decOf(plan, plan.column)).map((x) => x.v));
       if (!Number.isFinite(all) || !Number.isFinite(part)) return gap(ctx, "value-overflow");
       if (all === 0) return gap(ctx, "no-values");
       compareScalar(ctx, scalar(claim), (part / all) * 100, tol, true);
@@ -1164,6 +1247,7 @@ function runPerRow(plan, env, ctx, t, rows) {
   const isBand = plan.op === "band";
   const fmt = plan.asOf !== undefined ? fmtOf(plan, plan.column) : null;
   const asOf = plan.asOf !== undefined ? readIso(plan.asOf) : null;
+  const dec = decOf(plan, plan.column);
   const claim = readClaim(env.claim(), [isBand ? "bands" : "days"], plan.claim);
   const claimed = need(claim, isBand ? "bands" : "days");
   for (const v of claimed.values()) {
@@ -1179,7 +1263,7 @@ function runPerRow(plan, env, ctx, t, rows) {
     if (fmt !== null) {
       const d = readCellDate(s, fmt);
       v = d === null ? null : /** @type {number} */ (asOf) - d;
-    } else v = readCellNumber(s);
+    } else v = readCellNumberAs(s, dec);
     if (v === null) unread(ctx, `${r.rowNumber}:${plan.column}`);
     else expectedAt.set(r.rowNumber, v);
   }
@@ -1228,13 +1312,14 @@ function rowMath(ctx, t, plan, rows) {
   const bad = [], empties = [], divz = [], noResult = [], over = [];
   let checked = 0;
   const rd = (r, i, name) => {
+    const dec = decOf(plan, name);
     const s = r.cells[i];
     if (isBlank(s)) {
       if (allow) return 0;
       empties.push(`${r.rowNumber}:${name}`);
       return null;
     }
-    const n = readCellNumber(s);
+    const n = readCellNumberAs(s, dec);
     if (n === null) unread(ctx, `${r.rowNumber}:${name}`);
     return n;
   };
@@ -1255,7 +1340,7 @@ function rowMath(ctx, t, plan, rows) {
     if (!Number.isFinite(exp)) { over.push(r.rowNumber); continue; } // the row's own arithmetic overflowed: never compared
     const rs = r.cells[ir];
     if (isBlank(rs)) { noResult.push(r.rowNumber); continue; }
-    const got = readCellNumber(rs);
+    const got = readCellNumberAs(rs, decOf(plan, plan.result));
     if (got === null) { unread(ctx, `${r.rowNumber}:${plan.result}`); continue; }
     if (!close(got, exp, tol, true)) bad.push(r.rowNumber);
   }
@@ -1294,11 +1379,12 @@ function runTable(plan, env, ctx) {
     if (d.size) gap(ctx, "duplicate-values", [...d].sort((a, b) => a - b));
   } else {
     const fmt = op === "allDates" ? fmtOf(plan, plan.column) : null;
+    const dec = decOf(plan, plan.column);
     const bad = [];
     for (const r of rows) {
       const s = r.cells[i];
       if (isBlank(s)) { if (!allow) bad.push(r.rowNumber); continue; }
-      if ((fmt === null ? readCellNumber(s) : readCellDate(s, fmt)) === null) bad.push(r.rowNumber);
+      if ((fmt === null ? readCellNumberAs(s, dec) : readCellDate(s, fmt)) === null) bad.push(r.rowNumber);
     }
     if (bad.length) gap(ctx, op === "allNumbers" ? "not-number" : "not-date", bad);
   }

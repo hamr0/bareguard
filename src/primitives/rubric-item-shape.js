@@ -12,8 +12,8 @@
 
 import { clip, MAX_ITEMS, MAX_LIST, MAX_LIST_ENTRIES, typeName } from "./rubric.js";
 import { isArr } from "./rubric-helpers.js";
-import { extractValue, parseBound, compareBounds, parseGrammar, decToString } from "./rubric-locate.js";
-import { readCellNumber } from "./rubric-cells.js";
+import { extractValue, parseBound, compareBounds } from "./rubric-locate.js";
+import { readCellNumber, readCommaNumber } from "./rubric-cells.js";
 
 /** A money / date / time string over this many UTF-16 units is not one value: it is red without being read (bounds the reader's input). */
 export const READ_CAP = 200;
@@ -103,18 +103,7 @@ export function cleanPiece(piece) {
 
 /** One clean number piece (the cells grammar for "."; the cited reader's mirrored grammar for ","; optional sign and one currency symbol). */
 function readQtyNumber(piece, comma) {
-  if (!comma) return readCellNumber(piece);
-  let a = 0;
-  let neg = false;
-  if (piece[0] === "+" || piece[0] === "-") {
-    neg = piece[0] === "-";
-    a = 1;
-  }
-  if ("$€£".includes(piece[a] ?? "x")) a++;
-  const d = parseGrammar(piece, a, piece.length, true);
-  if (d === null) return null;
-  const n = Number(decToString(d));
-  return Number.isFinite(n) ? (neg ? -n : n) : null;
+  return comma ? readCommaNumber(piece) : readCellNumber(piece);
 }
 
 const HAS_LETTER = /\p{L}/u;

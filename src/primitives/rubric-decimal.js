@@ -1,0 +1,94 @@
+// The exact-decimal number grammar (RULED #68), a LEAF module (it imports nothing): the `cited` readers (rubric-locate.js), `itemShape` and the
+// `cells` decimal style (RULED #89, rubric-cells.js) all read numbers with it. Moved out of rubric-locate.js unchanged so rubric-cells.js can
+// import it without a cycle (rubric-locate.js imports rubric.js, which imports rubric-cells.js).
+// Digits are ASCII 0-9 only; a value is an EXACT decimal {neg, int, frac} of digit strings, never an IEEE float.
+
+export const isDigit = (c) => c >= 48 && c <= 57;
+
+/**
+ * Parse text[a, b) as the numeric-run grammar `D+ ( "," D D D )* ( "." D+ )?` (first group 1-3 digits when
+ * any "," is present, later groups exactly 3, at most one ".", then at least one digit). Null = malformed.
+ * Returns an unsigned, normalized decimal {neg:false, int, frac}.
+ */
+export function parseGrammar(text, a, b, comma = false) {
+  if (comma) return parseGrammarComma(text, a, b);
+  let i = a;
+  while (i < b && isDigit(text.charCodeAt(i))) i++;
+  const first = i - a;
+  if (first === 0) return null;
+  let int;
+  if (i < b && text.charCodeAt(i) === 44) {
+    if (first > 3) return null;
+    const parts = [text.slice(a, i)];
+    while (i < b && text.charCodeAt(i) === 44) {
+      if (i + 4 > b) return null; // need ",ddd" fully inside the run
+      for (let k = 1; k <= 3; k++) if (!isDigit(text.charCodeAt(i + k))) return null;
+      if (i + 4 < b && isDigit(text.charCodeAt(i + 4))) return null; // a 4th digit in the group
+      parts.push(text.slice(i + 1, i + 4));
+      i += 4;
+    }
+    int = parts.join("");
+  } else {
+    int = text.slice(a, i);
+  }
+  let frac = "";
+  if (i < b) {
+    if (text.charCodeAt(i) !== 46) return null;
+    const f = i + 1;
+    if (f >= b) return null;
+    for (let k = f; k < b; k++) if (!isDigit(text.charCodeAt(k))) return null;
+    frac = text.slice(f, b);
+  }
+  return normDec(false, int, frac);
+}
+
+/**
+ * RULED #68, `decimal: ","`: the mirrored grammar `D+ | D{1,3} (SEP D{3})+` then optionally `"," D+`, SEP being "." or a single space, ONE
+ * kind per run (mixing is malformed). The first group is 1-3 digits when grouped, later groups exactly 3. Null = malformed.
+ */
+function parseGrammarComma(text, a, b) {
+  let i = a;
+  while (i < b && isDigit(text.charCodeAt(i))) i++;
+  const first = i - a;
+  if (first === 0) return null;
+  let int;
+  const sep = text.charCodeAt(i);
+  if (i < b && (sep === 46 || sep === 32)) {
+    if (first > 3) return null;
+    const parts = [text.slice(a, i)];
+    while (i < b && text.charCodeAt(i) === sep) {
+      if (i + 4 > b) return null; // need SEP + ddd fully inside the run
+      for (let k = 1; k <= 3; k++) if (!isDigit(text.charCodeAt(i + k))) return null;
+      if (i + 4 < b && isDigit(text.charCodeAt(i + 4))) return null; // a 4th digit in the group
+      parts.push(text.slice(i + 1, i + 4));
+      i += 4;
+    }
+    int = parts.join("");
+  } else {
+    int = text.slice(a, i);
+  }
+  let frac = "";
+  if (i < b) {
+    if (text.charCodeAt(i) !== 44) return null; // after the grouping only the decimal comma may follow (this also refuses a mixed SEP)
+    const f = i + 1;
+    if (f >= b) return null;
+    for (let k = f; k < b; k++) if (!isDigit(text.charCodeAt(k))) return null;
+    frac = text.slice(f, b);
+  }
+  return normDec(false, int, frac);
+}
+
+export function normDec(neg, int, frac) {
+  let s = 0;
+  while (s < int.length - 1 && int.charCodeAt(s) === 48) s++;
+  if (s > 0) int = int.slice(s);
+  let e = frac.length;
+  while (e > 0 && frac.charCodeAt(e - 1) === 48) e--;
+  if (e < frac.length) frac = frac.slice(0, e);
+  if (int === "0" && frac === "") neg = false; // -0 equals 0
+  return { neg, int, frac };
+}
+
+export function decToString(d) {
+  return (d.neg ? "-" : "") + d.int + (d.frac ? "." + d.frac : "");
+}
