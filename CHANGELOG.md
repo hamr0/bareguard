@@ -11,6 +11,7 @@ All notable changes to bareguard are documented here. Format: [Keep a Changelog]
 
 ### Fixed
 
+- **`itemShape` `number` with `quantity.unit` now refuses a bare JS number (ruling #90, amends #87 item 2).** A field that signs `quantity: { unit }` and gets a JS number such as `99` is red `bad-number` (it used to be green: the number carries no unit, so "99 US dollars a year" passed as "a month"); the same for a `list`'s `of`. A JS number with `quantity` but no `unit`, or with no `quantity`, is unchanged; no `rubricSha` changes. This is a verdict change: a unit-signed number field that was green on a JS number is now red.
 - **`cells` `found` with `valueKind: "number"` now flags unreadable cells (ruling #89 amendment).** It used to treat a cell it could not read as "not that number", so a number check over cells the reader could not parse (for example comma cells with no `decimals`, needle `99.90`, claim `false`) was green. A blank cell is still skipped; a non-blank cell that does not read is red `unreadable-cell`, even when the needle is found elsewhere (like `sum` and `uniqueCount`). This is a verdict change: a `found` number check that was green over unreadable cells is now red. `valueKind: "text"` is unchanged.
 
 ## [0.42.0] - 2026-12-02

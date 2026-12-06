@@ -109,8 +109,16 @@ test("no unit: the token rule", async () => {
   for (const s of ["30-40 cm", "2 x 3 m", "2x3", "(24.50) 43", "9:09 43", "", "   ", "abc", "5 6"]) await bad(t, s);
 });
 
-test("a JS number stays accepted; a non-string non-number is wrong-type; the 200-char cap is bad-number", async () => {
-  assert.deepEqual(await reds(q({ unit: "ft" }, { min: 5, max: 5 }), [{ n: 5 }]), []);
+test("a JS number: refused with a signed unit (#90), accepted without; a non-string non-number is wrong-type; the 200-char cap is bad-number", async () => {
+  assert.deepEqual(await reds(q({ unit: "US dollars a month" }), [{ n: 99 }]), ["#0:n:bad-number"]);
+  assert.deepEqual(await reds(q({ unit: ["ft", "m"] }), [{ n: 99 }]), ["#0:n:bad-number"]);
+  assert.deepEqual(await reds(q({ unit: "US dollars a month" }), [{ n: "12 US dollars a month" }]), []);
+  assert.deepEqual(await reds(q({ unit: "ft" }, { min: 100 }), [{ n: 5 }]), ["#0:n:bad-number"], "bounds do not run on a refused number");
+  assert.deepEqual(await reds(q({ unit: "ft" }, { max: 1 }), [{ n: 5 }]), ["#0:n:bad-number"], "bounds do not run on a refused number");
+  assert.deepEqual(await reds({ l: { kind: "list", of: { kind: "number", quantity: { unit: "ft" } } } }, [{ l: ["5 ft", 7] }]), ["#0:l[1]:bad-number"]);
+  assert.deepEqual(await reds(q({}, { min: 5, max: 5 }), [{ n: 5 }]), [], "quantity with no unit: a JS number is accepted");
+  assert.deepEqual(await reds(q({ decimal: "," }), [{ n: 5 }]), []);
+  assert.deepEqual(await reds({ n: { kind: "number", min: 5, max: 5 } }, [{ n: 5 }]), [], "no quantity: a JS number is accepted");
   assert.deepEqual(await reds(q({ unit: "ft" }), [{ n: true }, { n: null }, { n: {} }]), ["#0:n:wrong-type", "#1:n:wrong-type", "#2:n:wrong-type"]);
   assert.deepEqual(await reds(q({ unit: "ft" }), [{ n: `5 ft ${"x".repeat(200)}` }]), ["#0:n:bad-number"]);
   assert.deepEqual(await reds(q({ unit: "ft" }), [{ n: `5 ft${" ".repeat(150)}` }]), [], "whitespace collapses; the cap counts the raw string");
@@ -131,7 +139,7 @@ test("compare and uniqueBy run on the number read", async () => {
   assert.deepEqual(await reds(f, [{ lo: "828 m (2,717 ft)", hi: "828 m (2,717 ft)" }], { compare: [{ field: "lo", op: "<", to: "hi" }] }), []);
   assert.deepEqual(await reds(f, [{ lo: "828 m (2,717 ft)", hi: "828 m (2,717 ft)" }], { compare: [{ field: "lo", op: ">", to: "hi" }] }), ["#0:lo:compare-failed:>:hi"]);
   const u = { n: { kind: "number", quantity: { unit: "ft" } } };
-  assert.deepEqual(await reds(u, [{ n: "1 m (2,717 ft)" }, { n: "9 m (2,717 ft)" }, { n: 2717 }], { uniqueBy: [{ fields: ["n"] }] }), ["#1:duplicate-of:0:0", "#2:duplicate-of:0:0"]);
+  assert.deepEqual(await reds(u, [{ n: "1 m (2,717 ft)" }, { n: "9 m (2,717 ft)" }, { n: "2717 ft" }], { uniqueBy: [{ fields: ["n"] }] }), ["#1:duplicate-of:0:0", "#2:duplicate-of:0:0"]);
   assert.deepEqual(await reds(u, [{ n: "1 m (2,717 ft)" }, { n: "1 m (2,718 ft)" }], { uniqueBy: [{ fields: ["n"] }] }), []);
 });
 

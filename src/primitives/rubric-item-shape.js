@@ -354,8 +354,10 @@ function checkValue(rec, at, p, v, i, path, depth, cx) {
   }
   if (p.kind === "number") {
     let n;
-    if (typeof v === "number") n = v;
-    else if (p.quantity !== undefined && typeof v === "string") {
+    if (typeof v === "number") {
+      if (p.quantity !== undefined && p.quantity.units.length > 0) return add(rec, `${at}:bad-number`); // #90: a signed unit needs the string that carries it
+      n = v;
+    } else if (p.quantity !== undefined && typeof v === "string") {
       n = readQuantity(v, p.quantity);
       if (n === null) return add(rec, `${at}:bad-number`);
     } else if (s.fromText === true && typeof v === "string") {
