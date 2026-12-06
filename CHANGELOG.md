@@ -3,6 +3,12 @@
 All notable changes to bareguard are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
 
+## [Unreleased]
+
+### Added
+
+- **`cells` / `table` / `diff` `decimals` (ruling #89).** `decimals: [{ column, decimal: "." | "," }]` signs the decimal style of a number column, one entry per column (1-50), the same shape and strictness as `dateFormats`. With `","` a cell reads `1.250,50`, `1 250,50` (SEP `.` or one space, one kind per cell) or `12,5` (a comma is always the decimal point: `12,500` is 12.5, `1.250` is 1250); `1,250.50`, `1.25`, `1.2500`, `12,` and `1e3` stay unreadable. The style applies wherever the check reads that column as a number (`where` number conditions, `column`, `found` / `lookup` / `uniqueCount` with `valueKind: "number"`, a `rows` number `keyColumn`, `rowMath` / `newColumnRule` operands); signed values and claims stay JS numbers. `createRubric` refuses a malformed `decimals`, a duplicate column, an entry for a column the check does not read as a number, a column that is also a date column, and `decimals` on an op that reads no number. A column with no entry, or `"."`, reads exactly as before, and a check that does not sign `decimals` keeps its `rubricSha` and every verdict. `rubricVocabulary` gains the field (`columnAt: "each.column"`), `cells.decimals` and `cells.decimalsExample`; `checkSchema` offers it; `SIGNED_LIMITS.decimals` is 50. The exact-decimal grammar moved to a leaf module (no behaviour change) so `cells` shares it with `cited` and `itemShape quantity`.
+
 ## [0.42.0] - 2026-12-02
 
 ### Added

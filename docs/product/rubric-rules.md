@@ -231,9 +231,9 @@ Every item of a list is covered by a claim whose `item` equals it. The list is s
 
 ## Tables
 
-You pass the table rows to `checkStep` (`opts.tables[name]`, shape `{ header, rows: [{ rowNumber, cells }] }`); bareguard never parses files. Each table name must be signed in the spec's `inputs` with its `tableSha`. Cell numbers and dates are read by a strict, closed grammar; dates need a signed `dateFormats` per column. Full contract: [cells-prd.md](cells-prd.md).
+You pass the table rows to `checkStep` (`opts.tables[name]`, shape `{ header, rows: [{ rowNumber, cells }] }`); bareguard never parses files. Each table name must be signed in the spec's `inputs` with its `tableSha`. Cell numbers and dates are read by a strict, closed grammar; dates need a signed `dateFormats` per column, and a number column in European style (`1.250,50`, `12,5`) needs a signed `decimals: [{ column, decimal: "," }]` (a column with no entry reads dot style; the style is signed, never detected; `12,500` is 12.5 and `1.250` is 1250). Full contract: [cells-prd.md](cells-prd.md).
 
-Common fields: `table`, `column`, `range` (`{ from, to }`, row numbers), `where` (1-20 conditions, all must hold), `tolerance` (float ops; default 0.005), `dateFormats`, `allowEmpty`.
+Common fields: `table`, `column`, `range` (`{ from, to }`, row numbers), `where` (1-20 conditions, all must hold), `tolerance` (float ops; default 0.005), `dateFormats`, `decimals`, `allowEmpty`.
 
 - Stopped, all three rules: `table-invalid` (table missing or malformed), `check-invalid` (unknown column or row, or a field that cannot apply), `missing-measurement` (a table named in the spec's `inputs` does not hash to its signed sha256; the fault's `inputs` lists the name of EVERY given table that does not, at most 20, `inputsTotal` past that), `exception`.
 - Helpers (not rules): `checkTables`, `runTableChecks`, `checkSchema`, `claimSchema`, `groundedValues` and `groundedLiterals` let a caller check a drafted spec against the tables before running it; see [cells-prd.md](cells-prd.md) §11.
