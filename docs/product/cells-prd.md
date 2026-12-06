@@ -385,3 +385,39 @@ Test plan: two mismatched tables of three given, one a table no check of the che
 6. bareguard has no combined time / date / amount / bare scanner and no date-shaped skip; 11.6 is new code (the settled rules differ from the `cited` readers, so those are not called).
 
 Verified by a run before the build: `tableSha` is `null` for a duplicate, two-empty and zero-column header and valid for one empty-string header (11.2); `normalizeForQuote` does not NFC-normalize (it strips `**` / `__` and collapses whitespace), which 11.6 rule 9 states. Everything else in §11 is verified by the build's tests (see rubric-prd.md §12 #82 for the test list).
+
+## 12. Decimal style per column (RULED #89, 2026-12-06; unreleased, no version picked)
+
+Ruling #89 (rubric-prd.md §12), hamr; shape confirmed by bareloop and fwdloop, who both asked for it. A European-style sheet (`Amount` = `1.250,00`, `12,50`, `640,00`, `3,20`) makes every number op red `unreadable-cell`, because the reader (`readCellNumber`) takes dot style only. The signed spec states the style; bareguard never detects it, never guesses from the cells, and never reads a column both ways.
+
+### 12.1 The field
+
+`decimals: [{ column, decimal }]`, optional, one entry per column, `decimal` is `"."` or `","`. It mirrors `dateFormats`: the same entry shape (`{ column, ... }`), the same strict keys, the same "one entry per column" and "every entry must be used" rules, the same cap value (a sibling constant, `SIGNED_LIMITS.decimals`, 50). A number column with no entry reads exactly as before; an entry `"."` reads exactly as before too. A check that does not sign `decimals` keeps its canonical spec bytes, its `rubricSha` and every verdict (a test pins an existing sha).
+
+### 12.2 The reader
+
+`","` style: optional sign, optional glued currency symbol `$ € £` (the same prefix rule as the dot reader), then `D+` or `D{1,3}(SEP D{3})+` where SEP is `.` or ONE single space (U+0020), one SEP kind per cell, then an optional `,D+`. The cell is trimmed first, as today. It reads `1.250,00` = 1250, `12,50` = 12.5, `12,500` = 12.5 (a comma is ALWAYS the decimal point in this style), `1.250` = 1250, `1 250,00` = 1250, `1.250.000` = 1250000, `640` = 640. It refuses (the cell is unreadable) `1,250.00`, `1.25`, `1.2500`, `12,`, `1.250.00`, `1.250 000`, `1  250` (two spaces), `,5`, `1e3`, `12%`. `"."` and no entry: the existing reader, unchanged. The `","` reader is the grammar of the `cited` money/number reader (ruling #68, `parseGrammar` in rubric-locate.js) and of `itemShape` `quantity` (ruling #87); it is not written a third time.
+
+### 12.3 Where the style applies
+
+Everywhere the check reads a column as a NUMBER, with that column's own entry:
+
+| Site | Column read as a number |
+|---|---|
+| `where` number cmps (`gt gte lt lte eq between`), on every op that takes `where` | the condition's `column` |
+| `sum sumIf average averageIf median min max topN groupTotals percentOfTotal` | `column` |
+| `band` without `asOf` | `column` |
+| `found` / `uniqueCount` with `valueKind: "number"`; `lookup` with `valueKind: "number"` | `column` (for `found`, the signed `needle` is read in this style too, also at `createRubric`) |
+| `rows` with `keyColumn` and `valueKind: "number"` | `keyColumn` |
+| `allNumbers` | `column` |
+| `rowMath`, `newColumnRule` | `a`, `b` (when a column name) and `result` |
+
+Not read as a number, so no style: `count`, `countEmpty`, `duplicates`, `groupTotals`' `groupColumn` (text), `lookup`'s `keyColumn` (text), date ops, and the diff ops `onlyColumnsChanged`, `untouchedIdentical`, `rowsAdded`, `rowsDeleted` (they compare bytes). The one diff op that reads numbers, `newColumnRule`, reads the AFTER table and uses the signed entries, the same name in either table. Signed values (`where` values, `between` bounds, band bounds, `b.const`) and every claim stay JS numbers; the claim `12.5` means 12.5 whatever the column's style.
+
+### 12.4 Refused at `createRubric`
+
+`decimals` that is not a list of 1 to 50 entries; an entry that is not `{ column, decimal }`; an unknown key; a `decimal` other than `"."` or `","`; a duplicate column; an entry for a column the check does not read as a number (per 12.3); a column that is also a `dateFormats` column (a column is read one way); `decimals` on an op that never reads a number (`count`, `countEmpty`, `duplicates`, `daysBetween`, `earliest`, `latest`, `allDates`, `noEmpty`, `noDuplicates`, `rowCount`, `onlyColumnsChanged`, `untouchedIdentical`, `rowsAdded`, `rowsDeleted`: "is not a recognised field"). A runtime check that arrives without passing `createRubric` and reads a number column simply uses the entry it carries.
+
+### 12.5 Surface
+
+`rubricVocabulary`: the field `decimals` on every op that accepts it (type `decimal-list`), `columnAt: "each.column"`, and `cells.decimals` (the closed style list). `checkSchema` offers `decimals` as an array of `{ column (enum of the headers), decimal (enum) }`. `checkTables` finds the entry's column by `columnAt` like `dateFormats`. A worked example is tested green.
