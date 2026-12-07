@@ -29,7 +29,7 @@ import { parseBound, compareBounds, decideQuote, parseClaimValue, displayCanon, 
  * and is stable across retries; ordered rules carry `direction`. Lists are bounded. The `cells`/`table`/`diff` rules
  * (docs/product/cells-prd.md) mint gaps with their own `kind`s, `items` (row numbers, `row:Column` cells, column names, or a value the agent itself claimed; as strings;
  * never table cell text), and `measured`/`limit` for a count or a claimed value; the expected answer is never in a gap (it is in `full.expected`).
- * The `itemShape` rule mints `kind`s `missing`, `unreadable`, `not-a-list` (`measured` = the type), `too-many`, `count-under`, `count-over` (`measured`, `limit`, `direction`), or ONE `item-shape` gap whose `items` are
+ * The `itemShape` rule mints `kind`s `missing`, `unreadable`, `not-a-list` (`measured` = the type), `too-many`, `too-many-entries` (`measured`, `limit`: list entries in total), `count-under`, `count-over` (`measured`, `limit`, `direction`), or ONE `item-shape` gap whose `items` are
  * `#<i>:<path>:<reason>` strings (0-based item index, dotted field path, the reason, e.g. `#0:title:too-short:chars:0<1`; `itemsTotal` when cut); names, counts and bounds only, never the worker's values.
  * @property {string} key
  * @property {string} checkpoint
@@ -342,6 +342,7 @@ const NAME_FORBIDDEN_CHARS = Object.freeze([".", ":", "[", "]"]); // a signed fi
 const MAX_ITEM_FIELDS = 50; // field names in ONE `fields` object
 const MAX_ITEM_FIELDS_TOTAL = 200; // field specs across the whole check, every nesting level
 export const MAX_LIST_ENTRIES = 10_000; // entries in ONE list (above it: red too-many, none read)
+export const MAX_TOTAL_ENTRIES = 1_000_000; // list entries in ONE itemShape check, every list of every item counted by multiplicity (above it: whole-field too-many-entries, none read; RULED #91)
 const MAX_ITEM_OBJECT_DEPTH = 2; // object levels below the item: item -> object -> object is the most
 const ITEM_MIN = { type: "integer", required: false, min: 0 };
 const ITEM_MAX = { type: "integer", required: false, min: 1 };

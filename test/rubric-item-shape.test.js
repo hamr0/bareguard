@@ -780,3 +780,61 @@ test("boolean: createRubric refusals carry their path", async () => {
   assert.ok(rubricVocabulary.rules.itemShape.fields.fields.reservedNames.includes("wrong-value"));
   assert.match(rubricVocabulary.rules.itemShape.description, /boolean/);
 });
+
+// ---- RULED #91: one check walks at most 1,000,000 list entries in total ------------------------------------------------------------------
+const shared = (n) => Array.from({ length: n }, (_, i) => `v${i % 7}`);
+const countingReads = (arr, box) => new Proxy(arr, { get: (t, k) => { if (typeof k === "string" && /^\d+$/.test(k)) box.n++; return Reflect.get(t, k); } });
+
+test("total entries: exactly 1,000,000 is read, 1,000,001 is whole-field too-many-entries", async () => {
+  const f = LIST({ kind: "text" });
+  const list = shared(10_000);
+  const atCap = Array.from({ length: 100 }, () => ({ m: list }));
+  assert.equal((await run(f, atCap)).gaps.length, 0);
+  const over = [...atCap, { m: ["x"] }];
+  const r = await run(f, over);
+  assert.deepEqual(r.gaps[0], { ...r.gaps[0], kind: "too-many-entries", measured: 1_000_001, limit: 1_000_000 });
+  assert.equal(r.gaps.length, 1);
+});
+
+test("total entries: a shared array counts once per place it appears", async () => {
+  const f = LIST({ kind: "text" });
+  const one = shared(1_001);
+  const r = await run(f, Array.from({ length: 1_000 }, () => ({ m: one }))); // 1,001,000 by multiplicity, 1,001 distinct
+  assert.equal(r.gaps[0].kind, "too-many-entries");
+  assert.equal(r.gaps[0].measured, 1_001_000);
+});
+
+test("total entries: a list inside a nested object counts, and two list fields add up", async () => {
+  const f = { o: { kind: "object", fields: { l: { kind: "list", of: { kind: "text" } } } }, m: { kind: "list", of: { kind: "text" } } };
+  const list = shared(10_000);
+  const items = Array.from({ length: 50 }, () => ({ o: { l: list }, m: list })); // 1,000,000: green
+  assert.equal((await run(f, items)).gaps.length, 0);
+  items.push({ o: { l: ["x"] } });
+  const r = await run(f, items);
+  assert.deepEqual([r.gaps[0].kind, r.gaps[0].measured], ["too-many-entries", 1_000_001]);
+});
+
+test("total entries: over the cap no entry is read, and the count stops once past the cap", async () => {
+  const box = { n: 0 };
+  const list = countingReads(shared(10_000), box);
+  const f = LIST({ kind: "text" }, { unique: true });
+  const r = await run(f, Array.from({ length: 100_000 }, () => ({ m: list })));
+  assert.equal(r.gaps[0].kind, "too-many-entries");
+  assert.equal(r.gaps[0].measured, 1_010_000); // 101 items x 10,000: the pre-pass stopped at the first item past the cap
+  assert.equal(box.n, 0); // no entry was read
+});
+
+test("total entries: a lying length counts at most 10,001 and a throwing getter adds nothing and is reported as before", async () => {
+  const f = LIST({ kind: "text" });
+  const lie = new Proxy([], { get: (t, k) => (k === "length" ? 2 ** 40 : Reflect.get(t, k)) });
+  const r = await run(f, Array.from({ length: 101 }, () => ({ m: lie })));
+  assert.deepEqual([r.gaps[0].kind, r.gaps[0].measured], ["too-many-entries", 1_000_100]); // 100 x 10,001, stopped as soon as the total passed the cap
+  const boom = { get m() { throw new Error("no"); } };
+  const rv = Proxy.revocable([], {}); rv.revoke();
+  assert.deepEqual(await reds(f, [boom, { m: rv.proxy }, { m: ["a"] }]), ["#0:m:unreadable", "#1:m:unreadable"]);
+});
+
+test("total entries: a small answer is unchanged, and the cap is signed nowhere (no rubricSha change)", async () => {
+  assert.deepEqual(await reds(LIST({ kind: "text", maxChars: 1 }), [{ m: ["a", "bb"] }]), ["#0:m[1]:too-long:chars:2>1"]);
+  assert.equal(JSON.stringify(rubricVocabulary).includes("too-many-entries"), false);
+});
