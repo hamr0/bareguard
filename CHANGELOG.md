@@ -3,6 +3,22 @@
 All notable changes to bareguard are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
 
+## [0.43.0] - 2026-12-07
+
+### Added
+
+- **`cells` / `table` / `diff` `decimals` (ruling #89).** `decimals: [{ column, decimal: "." | "," }]` signs the decimal style of a number column, one entry per column (1-50), the same shape and strictness as `dateFormats`. With `","` a cell reads `1.250,50`, `1 250,50` (SEP `.` or one space, one kind per cell) or `12,5` (a comma is always the decimal point: `12,500` is 12.5, `1.250` is 1250); `1,250.50`, `1.25`, `1.2500`, `12,` and `1e3` stay unreadable. The style applies wherever the check reads that column as a number (`where` number conditions, `column`, `found` / `lookup` / `uniqueCount` with `valueKind: "number"`, a `rows` number `keyColumn`, `rowMath` / `newColumnRule` operands); signed values and claims stay JS numbers. `createRubric` refuses a malformed `decimals`, a duplicate column, an entry for a column the check does not read as a number, a column that is also a date column, and `decimals` on an op that reads no number. A column with no entry, or `"."`, reads exactly as before, and a check that does not sign `decimals` keeps its `rubricSha` and every verdict. `rubricVocabulary` gains the field (`columnAt: "each.column"`), `cells.decimals` and `cells.decimalsExample`; `checkSchema` offers it; `SIGNED_LIMITS.decimals` is 50. The exact-decimal grammar moved to a leaf module (no behaviour change) so `cells` shares it with `cited` and `itemShape quantity`.
+- **`itemShape` caps list entries at 1,000,000 per check, whole-field gap `too-many-entries` (ruling #91).** One check walks at most 1,000,000 `list` entries in total, counting every `list` field of every item (nested `object` fields too) and a shared array once per place it appears; the walk keeps the running count (each list's length is added before its entries are read), and past the cap it stops and the check is ONE gap `{ kind: "too-many-entries", measured, limit: 1000000 }` (partial item reds dropped; a caller-built output sharing one array between items used to reach 1e9 walked entries). `too-many` keeps its meaning (item count). No new spec field, so every `rubricSha` is unchanged; a verdict changes only above 1,000,000 entries.
+
+### Fixed
+
+- **VERDICT CHANGE: `itemShape` `number` with `quantity.unit` now refuses a bare JS number (ruling #90, amends #87 item 2).** A field that signs `quantity: { unit }` and gets a JS number such as `99` is red `bad-number` (it used to be green: the number carries no unit, so "99 US dollars a year" passed as "a month"); the same for a `list`'s `of`. A JS number with `quantity` but no `unit`, or with no `quantity`, is unchanged; no `rubricSha` changes. This is a verdict change: a unit-signed number field that was green on a JS number is now red.
+- **VERDICT CHANGE: `cells` `found` with `valueKind: "number"` now flags unreadable cells (ruling #89 amendment).** It used to treat a cell it could not read as "not that number", so a number check over cells the reader could not parse (for example comma cells with no `decimals`, needle `99.90`, claim `false`) was green. A blank cell is still skipped; a non-blank cell that does not read is red `unreadable-cell`, even when the needle is found elsewhere (like `sum` and `uniqueCount`). This is a verdict change: a `found` number check that was green over unreadable cells is now red. `valueKind: "text"` is unchanged.
+
+### Docs
+
+- `bareguard.context.md` gotcha 6 now says `gate.allows()` is also `false` for the three unset asks (ruling #86) and points at `gate.explain(action)` for the rule; the `itemShape` and `cells` sections cover #89, #90 and #91. The `hostMatcher` JSDoc (so `primitives.json`) now says the pattern list is copied up to the first non-string element, which refuses the whole list (no behaviour change). `docs/product/rubric-rules.md`, `cells-prd.md` and `rubric-prd.md` carry rulings #89-#91.
+
 ## [0.42.0] - 2026-12-02
 
 ### Added

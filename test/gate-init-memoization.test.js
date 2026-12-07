@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gate } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths, openAreas } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths } from "./_helpers.js";
 
 // Regression: every public method does `if (!this._initialized) await
 // this.init()`. Two concurrent first callers both observed `_initialized ===
@@ -24,10 +24,10 @@ function countCalls(obj, method) {
 test("concurrent init() callers share a single audit.init/budget.init run", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath, budgetPath } = uniquePaths(dir);
-  const gate = new Gate(openAreas({
+  const gate = new Gate({
     audit: { path: auditPath },
     budget: { maxCostUsd: 1, sharedFile: budgetPath },
-  }));
+  });
   const auditCalls = countCalls(gate.audit, "init");
   const budgetCalls = countCalls(gate.budget, "init");
 
@@ -45,10 +45,10 @@ test("concurrent init() callers share a single audit.init/budget.init run", asyn
 test("concurrent first calls through public methods (check/record) share one init", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath, budgetPath } = uniquePaths(dir);
-  const gate = new Gate(openAreas({
+  const gate = new Gate({
     audit: { path: auditPath },
     budget: { maxCostUsd: 1, sharedFile: budgetPath },
-  }));
+  });
   const auditCalls = countCalls(gate.audit, "init");
   const budgetCalls = countCalls(gate.budget, "init");
 
@@ -65,10 +65,10 @@ test("concurrent first calls through public methods (check/record) share one ini
 test("a failed init() rejects all concurrent waiters identically, then a later call retries", async (t) => {
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath, budgetPath } = uniquePaths(dir);
-  const gate = new Gate(openAreas({
+  const gate = new Gate({
     audit: { path: auditPath },
     budget: { maxCostUsd: 1, sharedFile: budgetPath },
-  }));
+  });
 
   const boom = new Error("audit init boom");
   let auditInitCalls = 0;

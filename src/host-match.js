@@ -26,7 +26,7 @@ function domainOf(p, i, wildcard) {
  * differs from `net.allowDomains`, where `stripe.com` means the bare domain
  * plus its subdomains. An exact match beats a wildcard; among wildcards the
  * longest (most specific) suffix wins. `matchAny` is unchanged.
- * @param {string[]} patterns exact hosts and `*.domain` wildcards; only `a-z 0-9 - _ .` (lowercase, not folded); `[]` matches nothing; copied at construct
+ * @param {string[]} patterns exact hosts and `*.domain` wildcards; only `a-z 0-9 - _ .` (lowercase, not folded); `[]` matches nothing; copied at construct, up to the first element that is not a string (that one refuses the whole list)
  * @returns {{ match: (host: string) => (string | null) }} frozen matcher; `match(host)` returns the matching pattern exactly as given, or `null`
  * @when You need an allow/deny test of a request host against a list of hosts with a wildcard-subdomain form, outside the gate (a harness proxy or a preview of a config). Pass `new URL(u).hostname` (already lowercase). Cost: compile is linear in the patterns; each `match` is linear in the host length (one scan of the host, then one lookup per label within the longest wildcard domain), no regex.
  * @category matching

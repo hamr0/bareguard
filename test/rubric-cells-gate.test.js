@@ -219,7 +219,7 @@ const SAMPLE = {
   column: "A", groupColumn: "G", keyColumn: "K", keyValue: "k", needle: "n", valueKind: "text", n: 1, where: [{ column: "A", cmp: "gt", value: 1 }],
   tolerance: 0.5, allowEmpty: true, range: { from: 2, to: 9 }, asOf: "2026-01-31", fn: "add", a: "A", b: "B", result: "R", order: "asc", ties: "all",
   bands: [{ name: "lo", lte: 5 }, { name: "hi", gt: 5 }], from: { column: "D", row: 2 }, to: { column: "D", row: 3 }, cell: { column: "D", row: 2 },
-  columns: ["A"], exceptKeys: ["k"], dateFormats: [{ column: "D", format: "YYYY-MM-DD" }],
+  columns: ["A"], exceptKeys: ["k"], dateFormats: [{ column: "D", format: "YYYY-MM-DD" }], decimals: [{ column: "A", decimal: "," }],
 };
 const RULE_BASE = { cells: { table: "t", claim: "c" }, table: { table: "t" }, diff: { before: "b", after: "a", keyColumn: "K" } };
 /** A minimal valid check for an op: the vocabulary's `requires` only (plus what a date op needs to be consistent). */

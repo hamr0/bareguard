@@ -18,7 +18,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { resolveWithSymlinks, findSymlinkComponent, within, norm } from "./fs.js";
-import { evaluate, makeEnv, tableShaOf, signedProblem, ruleFieldNames, CELLS_RULES, CELLS_GAP_KINDS, FIELD_DOCS, VOCAB_OPS, EXAMPLE_TABLES, DATE_FORMATS, TABLE_MAX_CELLS, TABLE_MAX_CHARS, CLAIM_MAX } from "./rubric-cells.js";
+import { evaluate, makeEnv, tableShaOf, signedProblem, ruleFieldNames, CELLS_RULES, CELLS_GAP_KINDS, FIELD_DOCS, VOCAB_OPS, EXAMPLE_TABLES, DECIMALS_EXAMPLE, DATE_FORMATS, DECIMAL_STYLES, TABLE_MAX_CELLS, TABLE_MAX_CHARS, CLAIM_MAX } from "./rubric-cells.js";
 import { evalItemShape, resolveItemPath, cleanPiece, COMPARE_KINDS, UNIQUE_KINDS } from "./rubric-item-shape.js";
 import { MONTH_LANGS, MONTH_NAME_MAX } from "./rubric-months.js";
 import { parseBound, compareBounds, decideQuote, parseClaimValue, displayCanon, parseClaimText, textPresent, textAfter, textSpanPresent, textSpanAfter } from "./rubric-locate.js";
@@ -29,7 +29,7 @@ import { parseBound, compareBounds, decideQuote, parseClaimValue, displayCanon, 
  * and is stable across retries; ordered rules carry `direction`. Lists are bounded. The `cells`/`table`/`diff` rules
  * (docs/product/cells-prd.md) mint gaps with their own `kind`s, `items` (row numbers, `row:Column` cells, column names, or a value the agent itself claimed; as strings;
  * never table cell text), and `measured`/`limit` for a count or a claimed value; the expected answer is never in a gap (it is in `full.expected`).
- * The `itemShape` rule mints `kind`s `missing`, `unreadable`, `not-a-list` (`measured` = the type), `too-many`, `count-under`, `count-over` (`measured`, `limit`, `direction`), or ONE `item-shape` gap whose `items` are
+ * The `itemShape` rule mints `kind`s `missing`, `unreadable`, `not-a-list` (`measured` = the type), `too-many`, `too-many-entries` (`measured`, `limit`: list entries in total), `count-under`, `count-over` (`measured`, `limit`, `direction`), or ONE `item-shape` gap whose `items` are
  * `#<i>:<path>:<reason>` strings (0-based item index, dotted field path, the reason, e.g. `#0:title:too-short:chars:0<1`; `itemsTotal` when cut); names, counts and bounds only, never the worker's values.
  * @property {string} key
  * @property {string} checkpoint
@@ -342,6 +342,7 @@ const NAME_FORBIDDEN_CHARS = Object.freeze([".", ":", "[", "]"]); // a signed fi
 const MAX_ITEM_FIELDS = 50; // field names in ONE `fields` object
 const MAX_ITEM_FIELDS_TOTAL = 200; // field specs across the whole check, every nesting level
 export const MAX_LIST_ENTRIES = 10_000; // entries in ONE list (above it: red too-many, none read)
+export const MAX_TOTAL_ENTRIES = 1_000_000; // list entries in ONE itemShape check, every list of every item counted by multiplicity (above it: whole-field too-many-entries, none read; RULED #91)
 const MAX_ITEM_OBJECT_DEPTH = 2; // object levels below the item: item -> object -> object is the most
 const ITEM_MIN = { type: "integer", required: false, min: 0 };
 const ITEM_MAX = { type: "integer", required: false, min: 1 };
@@ -400,7 +401,7 @@ const ITEM_FIELDS = {
     "a spec is { kind, required?, ...the kind's options }; required defaults to false (an absent optional field is fine; a present one is still checked); an option the kind does not list is refused",
     "text: a string; minChars/maxChars count Unicode code points, minWords/maxWords count whitespace-separated runs; each min must be <= its max",
     "number: a finite JS number; with fromText: true a string is ALSO read (\"166\", \"1,234.50\"; the cells number reader; a string it rejects is bad-number), without it a string is wrong-type; null is wrong-type",
-    "number quantity (RULED #87, opt-in, refused together with fromText: true): { unit?, decimal? } reads ONE number out of a sentence-like string and never changes it. A JS number is still accepted as is. With unit (a non-blank string of at most 100 characters, or 1 to 10 unique ones; a space inside is an exact multi-piece phrase like \"kWh/100 km\"): the string is split on spaces, a piece is cleaned for matching (a trailing citation [digits] stripped, then leading ( [ and trailing ) ] , ; . stripped, repeated), and every occurrence of a signed unit (whole pieces, case-sensitive: \"m\" never matches \"mm\", \"m2\" or \"3.5mm\") needs a clean number as the cleaned piece just before it; no occurrence, a missing or unclean number before one (\"74-76\"), or two different values is bad-number, the same value repeated is one value, all other text is ignored. An earlier number (ANY cleaned piece that holds a digit and no letter (\"5%\", \"$5\", \"5-6\" count) before the number, other than the number of another matched occurrence) is bad-number unless both a separator (the number's piece starts with ( or [, or a piece from the earlier number on ends with , ; ) or ]) and a letter piece between clear it: \"1 234 kg\", \"2 up to 3 cm\" are red, \"94 ft (29 m)\" reads 29. Without unit: pieces with a letter are text, pieces without a digit are skipped, a piece with a digit and no letter must be a clean number, and exactly one such piece must exist, else bad-number. decimal \".\" (default) reads like fromText (\"1,234.5\", an optional sign and one currency symbol); decimal \",\" makes \",\" the decimal mark and \".\" the thousands group (\"15,1\"; \"93.500\" is 93500). A string over 200 characters is bad-number. min/max/gt/lt, compare and uniqueBy run on the number read",
+    "number quantity (RULED #87, opt-in, refused together with fromText: true): { unit?, decimal? } reads ONE number out of a sentence-like string and never changes it. A JS number is accepted as is, EXCEPT with a signed unit (RULED #90): then a JS number is bad-number, because it carries no unit (without unit it is still accepted). With unit (a non-blank string of at most 100 characters, or 1 to 10 unique ones; a space inside is an exact multi-piece phrase like \"kWh/100 km\"): the string is split on spaces, a piece is cleaned for matching (a trailing citation [digits] stripped, then leading ( [ and trailing ) ] , ; . stripped, repeated), and every occurrence of a signed unit (whole pieces, case-sensitive: \"m\" never matches \"mm\", \"m2\" or \"3.5mm\") needs a clean number as the cleaned piece just before it; no occurrence, a missing or unclean number before one (\"74-76\"), or two different values is bad-number, the same value repeated is one value, all other text is ignored. An earlier number (ANY cleaned piece that holds a digit and no letter (\"5%\", \"$5\", \"5-6\" count) before the number, other than the number of another matched occurrence) is bad-number unless both a separator (the number's piece starts with ( or [, or a piece from the earlier number on ends with , ; ) or ]) and a letter piece between clear it: \"1 234 kg\", \"2 up to 3 cm\" are red, \"94 ft (29 m)\" reads 29. Without unit: pieces with a letter are text, pieces without a digit are skipped, a piece with a digit and no letter must be a clean number, and exactly one such piece must exist, else bad-number. decimal \".\" (default) reads like fromText (\"1,234.5\", an optional sign and one currency symbol); decimal \",\" makes \",\" the decimal mark and \".\" the thousands group (\"15,1\"; \"93.500\" is 93500). A string over 200 characters is bad-number. min/max/gt/lt, compare and uniqueBy run on the number read",
     "oneOf: a string equal to one of values (1 to 50 distinct non-blank strings); ignoreCase folds both sides with toLowerCase and refuses values equal after folding",
     "money: a string that reads, whole, as ONE money value like a cited money decide (currency and/or unit, at least one; decimal \",\" optional); min/max bound the amount",
     "date: a string that reads, whole, as ONE date: ISO YYYY-MM-DD unless lang or months (exclusive) is signed, like a cited date decide; min/max are ISO date strings",
@@ -1721,6 +1722,8 @@ export const rubricVocabulary = deepFreeze({
     tableMaxChars: TABLE_MAX_CHARS, // UTF-16 units over the cells and header of one table; over it = red `table-too-large`
     claimMaxEntries: CLAIM_MAX, // entries of one claim list or map; over it = red `claim-too-large`
     dateFormats: [...DATE_FORMATS], // the closed list a `dateFormats` entry may name
+    decimals: [...DECIMAL_STYLES], // the closed list a `decimals` entry's `decimal` may name (RULED #89)
+    decimalsExample: JSON.parse(JSON.stringify(DECIMALS_EXAMPLE)), // a worked `decimals` check + its step output, against exampleTables.e (signed in spec.inputs); runs green
   },
   checkpoint: {
     gating: { type: "boolean", required: true },

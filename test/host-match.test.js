@@ -199,6 +199,9 @@ test("first non-string is refused at once; the first failure in index order wins
   const late = ["a.com", "b.com", 5];
   Object.defineProperty(late, 1, { get() { throw new Error("boom"); } });
   assert.throws(() => hostMatcher(late), /patterns must be a readable array of strings/);
-  // a huge sparse array fails at index 0 without copying the rest
-  throwsAt(new Array(2 ** 27), 0);
+  // a huge sparse array fails at index 0 without copying the rest: count the element reads (work, not time)
+  const reads = [];
+  const sparse = new Proxy(new Array(2 ** 27), { get(t, k, r) { if (typeof k === "string" && /^\d+$/.test(k)) reads.push(k); return Reflect.get(t, k, r); } });
+  throwsAt(sparse, 0);
+  assert.deepEqual(reads, ["0"]);
 });

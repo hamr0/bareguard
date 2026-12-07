@@ -41,7 +41,7 @@ const NOT_A_COLUMN = new Set(["table", "claim", "before", "after", "op", "range"
 test("columnAt: every marked field is documented, and every FIELD_DOCS field is marked or on the explicit not-a-column list", () => {
   for (const k of Object.keys(COLUMN_FIELDS)) assert.ok(Object.hasOwn(FIELD_DOCS, k), `${k} is marked but undocumented`);
   for (const k of Object.keys(FIELD_DOCS)) assert.ok(Object.hasOwn(COLUMN_FIELDS, k) !== NOT_A_COLUMN.has(k), `${k} must be exactly one of: marked columnAt, on the not-a-column list`);
-  const expected = { column: "self", keyColumn: "self", groupColumn: "self", result: "self", a: "self", b: "self", from: "self.column", to: "self.column", cell: "self.column", where: "each.column", dateFormats: "each.column", columns: "each" };
+  const expected = { column: "self", keyColumn: "self", groupColumn: "self", result: "self", a: "self", b: "self", from: "self.column", to: "self.column", cell: "self.column", where: "each.column", dateFormats: "each.column", decimals: "each.column", columns: "each" };
   assert.deepEqual({ ...COLUMN_FIELDS }, expected);
   // the vocabulary carries it on every rule that has the field, and ONLY on those fields
   for (const rule of ["cells", "table", "diff"]) {
@@ -773,6 +773,13 @@ test("checkTables with a checkpoint id holding . [ or ]: exactly one UNPLACED re
   }
   // ids without . [ ] keep their placement
   assert.deepEqual(refusedAt(checkTables(rr({ a: A(), b: { gating: true, checks: [badRule("q")] } }), {})), ["b[0]"]);
+});
+
+test("checkTables resolvePath: a checkpoint id that only PREFIXES another ('a' vs 'ab') places each refusal at its own checkpoint", () => {
+  const cellsOnMissingTable = cellsCheck();
+  const ps = checkTables(rr({ a: { gating: true, checks: [cellsOnMissingTable] }, ab: { gating: true, checks: [badRule("q")] } }, [{ name: "t", sha256: tableSha(EX.t) }]), {});
+  assert.deepEqual(refusedAt(ps), ["ab[0]"]);
+  assert.equal(ps.filter((p) => p.kind === "no-table").length, 1);
 });
 
 test("checkTables: odd ids still report a cells refusal placed (found per check object, not by path)", () => {

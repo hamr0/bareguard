@@ -7,13 +7,14 @@
 // compare or key needs are captured as the item is walked, so no getter is read twice.
 //
 // Cost shape: linear in the output (every item, key, string and nested object is read a constant number of times); no regex is built
-// from input and there is no work cap beyond `MAX_LIST` items (and `MAX_LIST_ENTRIES` entries per `list`). Never throws on hostile output: a throwing getter or a revoked Proxy
+// from input. Work is capped: `MAX_LIST` items, `MAX_LIST_ENTRIES` entries per `list`, and `MAX_TOTAL_ENTRIES` list entries in total per check
+// (RULED #91: counted DURING the walk, as each list's length is read and before its entries, by multiplicity, so a shared array counts once per place; the walk stops at the first list past the cap). Never throws on hostile output: a throwing getter or a revoked Proxy
 // is a red `unreadable` item, a lying `length` is bounded by `MAX_LIST`.
 
-import { clip, MAX_ITEMS, MAX_LIST, MAX_LIST_ENTRIES, typeName } from "./rubric.js";
+import { clip, MAX_ITEMS, MAX_LIST, MAX_LIST_ENTRIES, MAX_TOTAL_ENTRIES, typeName } from "./rubric.js";
 import { isArr } from "./rubric-helpers.js";
-import { extractValue, parseBound, compareBounds, parseGrammar, decToString } from "./rubric-locate.js";
-import { readCellNumber } from "./rubric-cells.js";
+import { extractValue, parseBound, compareBounds } from "./rubric-locate.js";
+import { readCellNumber, readCommaNumber } from "./rubric-cells.js";
 
 /** A money / date / time string over this many UTF-16 units is not one value: it is red without being read (bounds the reader's input). */
 export const READ_CAP = 200;
@@ -103,18 +104,7 @@ export function cleanPiece(piece) {
 
 /** One clean number piece (the cells grammar for "."; the cited reader's mirrored grammar for ","; optional sign and one currency symbol). */
 function readQtyNumber(piece, comma) {
-  if (!comma) return readCellNumber(piece);
-  let a = 0;
-  let neg = false;
-  if (piece[0] === "+" || piece[0] === "-") {
-    neg = piece[0] === "-";
-    a = 1;
-  }
-  if ("$€£".includes(piece[a] ?? "x")) a++;
-  const d = parseGrammar(piece, a, piece.length, true);
-  if (d === null) return null;
-  const n = Number(decToString(d));
-  return Number.isFinite(n) ? (neg ? -n : n) : null;
+  return comma ? readCommaNumber(piece) : readCellNumber(piece);
 }
 
 const HAS_LETTER = /\p{L}/u;
@@ -323,6 +313,7 @@ function boundsOf(rec, at, v, p, cmp) {
 
 /** A `list`: `at` = `#<i>:<dotted path>`; entries are `at[<j>]`. */
 function checkList(rec, at, p, v, i, depth) {
+  if (rec.entries > MAX_TOTAL_ENTRIES) return; // RULED #91: past the cap no later list is read or counted, so `measured` is the total at the first list that crossed it
   const s = p.spec;
   let len;
   try {
@@ -332,6 +323,8 @@ function checkList(rec, at, p, v, i, depth) {
     return add(rec, `${at}:unreadable`); // Array.isArray or length threw
   }
   if (!Number.isInteger(len) || len < 0) return add(rec, `${at}:unreadable`);
+  rec.entries += Math.min(len, MAX_LIST_ENTRIES + 1); // RULED #91: counted as the length is read, before any entry is; a lying length counts at most one past the per-list cap
+  if (rec.entries > MAX_TOTAL_ENTRIES) return; // the item loop sees this and stops the whole walk; the lists after it return at the top
   if (len > MAX_LIST_ENTRIES) return add(rec, `${at}:too-many:${len}>${MAX_LIST_ENTRIES}`);
   if (s.minEntries !== undefined && len < s.minEntries) return add(rec, `${at}:count-under:${len}<${s.minEntries}`);
   if (s.maxEntries !== undefined && len > s.maxEntries) return add(rec, `${at}:count-over:${len}>${s.maxEntries}`);
@@ -365,8 +358,10 @@ function checkValue(rec, at, p, v, i, path, depth, cx) {
   }
   if (p.kind === "number") {
     let n;
-    if (typeof v === "number") n = v;
-    else if (p.quantity !== undefined && typeof v === "string") {
+    if (typeof v === "number") {
+      if (p.quantity !== undefined && p.quantity.units.length > 0) return add(rec, `${at}:bad-number`); // #90: a signed unit needs the string that carries it
+      n = v;
+    } else if (p.quantity !== undefined && typeof v === "string") {
       n = readQuantity(v, p.quantity);
       if (n === null) return add(rec, `${at}:bad-number`);
     } else if (s.fromText === true && typeof v === "string") {
@@ -486,7 +481,7 @@ function uniqueRed(rec, i, k, e, first, vals) {
 
 /**
  * Evaluate an `itemShape` check against the raw value of its `field`. Returns `{}` (green) or `{ gap }`.
- * Whole-field gaps: `not-a-list`, `too-many`, `count-under`, `count-over`; otherwise one `item-shape` gap whose `items` are
+ * Whole-field gaps, in this order: `not-a-list`, `too-many`, `count-under`, `count-over`, `too-many-entries` (list entries over MAX_TOTAL_ENTRIES in total, counted during the walk; the walk stops there and only this gap is returned); otherwise one `item-shape` gap whose `items` are
  * `#<i>:<dotted path>:<reason>` (at most MAX_ITEMS, `itemsTotal` when cut).
  */
 export function evalItemShape(c, value) {
@@ -502,7 +497,7 @@ export function evalItemShape(c, value) {
   if (c.minItems !== undefined && len < c.minItems) return { gap: { kind: "count-under", measured: len, limit: c.minItems, direction: "at-least" } };
   if (c.maxItems !== undefined && len > c.maxItems) return { gap: { kind: "count-over", measured: len, limit: c.maxItems, direction: "at-most" } };
   const plan = planOf(c);
-  const rec = { items: [], total: 0 };
+  const rec = { items: [], total: 0, entries: 0 }; // entries: list entries walked so far, every list of every item (RULED #91)
   const cx = plan.want.size > 0 ? { want: plan.want, vals: new Map(), read: null } : null; // per item: the values a compare or key reads
   const firsts = plan.unique.map(() => new Map()); // per uniqueBy entry: key -> the index of the FIRST item that held it
   for (let i = 0; i < len; i++) {
@@ -521,6 +516,7 @@ export function evalItemShape(c, value) {
     } catch {
       add(rec, `#${i}:unreadable`); // reading the item itself threw (a revoked Proxy element, a throwing index getter); nothing was added for it yet
     }
+    if (rec.entries > MAX_TOTAL_ENTRIES) return { gap: { kind: "too-many-entries", measured: rec.entries, limit: MAX_TOTAL_ENTRIES } }; // whole-field gap only: partial item reds are dropped
   }
   if (rec.total === 0) return {};
   return { gap: { kind: "item-shape", items: rec.items, ...(rec.total > rec.items.length ? { itemsTotal: rec.total } : {}) } };
