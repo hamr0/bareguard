@@ -214,6 +214,7 @@ test("unit: an uncleared earlier number ANYWHERE before the read one is red, not
   await bad({ unit: "cm" }, "2 up to 3 cm");
   assert.deepEqual(await reds(q({ unit: "cm" }, { gt: 2.5 }), [{ n: "2 up to 3 cm" }]), ["#0:n:bad-number"]);
   await bad({ unit: "cm" }, "from 2 to about 3 cm");
+  await bad({ unit: "ft" }, "2[1] up to 3 ft"); // a citation ref glued to the earlier number is looked past, so that number stays uncleared
   await bad({ unit: "km" }, "2700 bis maximal 6000 km");
   assert.deepEqual(await reds(q({ unit: "km" }, { gt: 5000 }), [{ n: "2700 bis maximal 6000 km" }]), ["#0:n:bad-number"]);
   await bad({ unit: "kg" }, "Released 2019 weight 5 kg");

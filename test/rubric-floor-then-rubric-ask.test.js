@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Gate, rubricSha } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths, openAreas } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths } from "./_helpers.js";
 import { auditView } from "../src/primitives/rubric-state.js";
 
 // Closes two "no test fails if this breaks" gaps from /branch-review (docs/product/rubric-prd.md §6 live accept).
@@ -15,11 +15,11 @@ test("a FLOOR ask approved on an advance still lets the rubric raise its own liv
   const dir = await makeTmpDir(); t.after(async () => cleanup(dir));
   const { auditPath, runId } = uniquePaths(dir);
   let asks = 0;
-  const g = new Gate(openAreas({
+  const g = new Gate({
     audit: { path: auditPath }, runId, rubric: cfg,
     flags: { type: { done: "ask" } }, // the floor asks before every advance
     humanChannel: async () => { asks++; return { decision: "allow" }; },
-  }));
+  });
   await g.init();
   const A = await g.checkStep("a", "OK fine");
   const d = await g.check({ type: "done", checkpoint: "a", outputSha: A.outputSha });

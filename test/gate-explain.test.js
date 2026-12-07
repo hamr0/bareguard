@@ -46,10 +46,11 @@ test("parity: explain().allowed === allows() across a config x action matrix", a
 });
 
 test("parity: explain() throws exactly when allows() throws, else same allowed", async () => {
-  const hostile = { type: "read", get path() { throw new Error("boom"); } };
+  // null and undefined throw in both calls; a throwing getter does NOT throw (it is an fs.invalidPath deny), so it pins "same answer", not "throws"
+  const throwingGetter = { type: "read", get path() { throw new Error("boom"); } };
   for (const [name, cfg] of Object.entries(CONFIGS)) {
     const g = mk(cfg);
-    for (const input of [null, hostile]) {
+    for (const input of [null, undefined, throwingGetter]) {
       let e, al, eErr, aErr;
       try { e = await g.explain(input); } catch (err) { eErr = err; }
       try { al = await g.allows(input); } catch (err) { aErr = err; }

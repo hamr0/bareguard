@@ -775,6 +775,13 @@ test("checkTables with a checkpoint id holding . [ or ]: exactly one UNPLACED re
   assert.deepEqual(refusedAt(checkTables(rr({ a: A(), b: { gating: true, checks: [badRule("q")] } }), {})), ["b[0]"]);
 });
 
+test("checkTables resolvePath: a checkpoint id that only PREFIXES another ('a' vs 'ab') places each refusal at its own checkpoint", () => {
+  const cellsOnMissingTable = cellsCheck();
+  const ps = checkTables(rr({ a: { gating: true, checks: [cellsOnMissingTable] }, ab: { gating: true, checks: [badRule("q")] } }, [{ name: "t", sha256: tableSha(EX.t) }]), {});
+  assert.deepEqual(refusedAt(ps), ["ab[0]"]);
+  assert.equal(ps.filter((p) => p.kind === "no-table").length, 1);
+});
+
 test("checkTables: odd ids still report a cells refusal placed (found per check object, not by path)", () => {
   const cell = { id: "x", rule: "cells", table: "nope", claim: "c", op: "sum", column: "Amount" };
   const ps = checkTables(rr({ "a.b": { gating: true, checks: [cell] } }), {});

@@ -1094,12 +1094,13 @@ function runCells(plan, env, ctx) {
       const i = col();
       const claim = claimOf(["value"]);
       const number = plan.valueKind === "number";
+      const dec = decOf(plan, plan.column);
       const set = new Set();
       for (const r of rows) {
         const s = r.cells[i];
         if (isBlank(s)) continue;
         if (number) {
-          const n = readCellNumberAs(s, decOf(plan, plan.column));
+          const n = readCellNumberAs(s, dec);
           if (n === null) unread(ctx, `${r.rowNumber}:${plan.column}`);
           else set.add(n);
         } else set.add(s);
@@ -1318,8 +1319,10 @@ function rowMath(ctx, t, plan, rows) {
   const allow = plan.allowEmpty === true;
   const bad = [], empties = [], divz = [], noResult = [], over = [];
   let checked = 0;
-  const rd = (r, i, name) => {
-    const dec = decOf(plan, name);
+  const decA = decOf(plan, plan.a);
+  const decB = bConst ? undefined : decOf(plan, plan.b);
+  const decR = decOf(plan, plan.result);
+  const rd = (r, i, name, dec) => {
     const s = r.cells[i];
     if (isBlank(s)) {
       if (allow) return 0;
@@ -1333,8 +1336,8 @@ function rowMath(ctx, t, plan, rows) {
   for (const r of rows) {
     if (!matchRow(r, conds, ctx)) continue;
     checked++;
-    const a = rd(r, ia, plan.a);
-    const b = bConst ? plan.b.const : rd(r, ib, plan.b);
+    const a = rd(r, ia, plan.a, decA);
+    const b = bConst ? plan.b.const : rd(r, ib, plan.b, decB);
     if (a === null || b === null) continue;
     let exp;
     if (plan.fn === "add") exp = a + b;
@@ -1347,7 +1350,7 @@ function rowMath(ctx, t, plan, rows) {
     if (!Number.isFinite(exp)) { over.push(r.rowNumber); continue; } // the row's own arithmetic overflowed: never compared
     const rs = r.cells[ir];
     if (isBlank(rs)) { noResult.push(r.rowNumber); continue; }
-    const got = readCellNumberAs(rs, decOf(plan, plan.result));
+    const got = readCellNumberAs(rs, decR);
     if (got === null) { unread(ctx, `${r.rowNumber}:${plan.result}`); continue; }
     if (!close(got, exp, tol, true)) bad.push(r.rowNumber);
   }

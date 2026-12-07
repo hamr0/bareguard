@@ -81,6 +81,12 @@ test("direct call: toolsAllowlistCheck with a bad element denies, does not throw
   });
 });
 
+test("direct call: toolsAllowlistCheck with an unset allowlist asks, except `rwx: true` which has no opinion (null)", () => {
+  assert.equal(toolsAllowlistCheck({ type: "x" }, {}, { rwx: true }), null);
+  assert.equal(toolsAllowlistCheck({ type: "x" }, {}, { rwx: false }).rule, "tools.allowlist.unset");
+  assert.equal(toolsAllowlistCheck({ type: "x" }, {}).rule, "tools.allowlist.unset");
+});
+
 test("direct call: toolsDenylistCheck with a bad element denies, does not throw", () => {
   assert.doesNotThrow(() => {
     const d = toolsDenylistCheck({ type: "x" }, { denylist: [123] });

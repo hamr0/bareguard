@@ -23,7 +23,6 @@ const isLetter = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 const isWs = (c) => c === 32 || (c >= 9 && c <= 13);
 
 // --- exact decimals: the grammar readers live in rubric-decimal.js (a leaf module, so rubric-cells.js can use them without an import cycle) ---
-export { parseGrammar, decToString };
 
 function cmpMag(a, b) {
   if (a.int.length !== b.int.length) return a.int.length < b.int.length ? -1 : 1;

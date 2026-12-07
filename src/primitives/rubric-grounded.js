@@ -6,7 +6,7 @@
 // number of times). Values compare as exact decimals (parseGrammar), never floats.
 
 import { normalizeForQuote, clip } from "./rubric.js";
-import { parseGrammar, decToString } from "./rubric-locate.js";
+import { parseGrammar, decToString } from "./rubric-decimal.js";
 import { isRealDay } from "./rubric-months.js";
 
 const CLIP = 120;
