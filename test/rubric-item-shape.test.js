@@ -824,6 +824,31 @@ test("total entries: the walk stops at the first list past the cap, so at most t
   assert.equal(box.n, 1_000_000); // 100 lists walked in full; the 101st was counted and never read
 });
 
+test("total entries: the walk stops at the first list past the cap even when one item holds many list fields", async () => {
+  const box = { n: 0 };
+  const list = countingReads(shared(10_000), box);
+  const L = { kind: "list", of: { kind: "text" } };
+  const keys = Array.from({ length: 10 }, (_, k) => `l${k}`);
+  const f = Object.fromEntries(keys.map((k) => [k, L]));
+  const item = () => Object.fromEntries(keys.map((k) => [k, list]));
+  const r = await run(f, Array.from({ length: 12 }, item)); // 10 items = 1,000,000 exactly; the 11th item's FIRST list crosses
+  assert.equal(r.gaps[0].kind, "too-many-entries");
+  assert.equal(r.gaps[0].measured, 1_010_000); // not 1,100,000: the other nine lists of the crossing item add nothing
+  assert.equal(box.n, 1_000_000);
+});
+
+test("total entries: nested object lists after the crossing list add nothing either", async () => {
+  const box = { n: 0 };
+  const list = countingReads(shared(10_000), box);
+  const L = { kind: "list", of: { kind: "text" } };
+  const f = { o: { kind: "object", fields: { a: L, b: L, c: L } }, m: L, n: L };
+  const item = () => ({ o: { a: list, b: list, c: list }, m: list, n: list }); // 50,000 per item: 20 items = the cap
+  const r = await run(f, Array.from({ length: 22 }, item));
+  assert.equal(r.gaps[0].kind, "too-many-entries");
+  assert.equal(r.gaps[0].measured, 1_010_000); // item 21's first list (o.a) crosses; o.b, o.c, m, n are never counted
+  assert.equal(box.n, 1_000_000);
+});
+
 test("total entries: a lying length counts at most 10,001 and a throwing getter adds nothing and is reported as before", async () => {
   const f = LIST({ kind: "text" });
   const lie = new Proxy([], { get: (t, k) => (k === "length" ? 2 ** 40 : Reflect.get(t, k)) });

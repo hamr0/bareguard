@@ -313,6 +313,7 @@ function boundsOf(rec, at, v, p, cmp) {
 
 /** A `list`: `at` = `#<i>:<dotted path>`; entries are `at[<j>]`. */
 function checkList(rec, at, p, v, i, depth) {
+  if (rec.entries > MAX_TOTAL_ENTRIES) return; // RULED #91: past the cap no later list is read or counted, so `measured` is the total at the first list that crossed it
   const s = p.spec;
   let len;
   try {
@@ -323,7 +324,7 @@ function checkList(rec, at, p, v, i, depth) {
   }
   if (!Number.isInteger(len) || len < 0) return add(rec, `${at}:unreadable`);
   rec.entries += Math.min(len, MAX_LIST_ENTRIES + 1); // RULED #91: counted as the length is read, before any entry is; a lying length counts at most one past the per-list cap
-  if (rec.entries > MAX_TOTAL_ENTRIES) return; // the item loop sees this and stops the whole walk
+  if (rec.entries > MAX_TOTAL_ENTRIES) return; // the item loop sees this and stops the whole walk; the lists after it return at the top
   if (len > MAX_LIST_ENTRIES) return add(rec, `${at}:too-many:${len}>${MAX_LIST_ENTRIES}`);
   if (s.minEntries !== undefined && len < s.minEntries) return add(rec, `${at}:count-under:${len}<${s.minEntries}`);
   if (s.maxEntries !== undefined && len > s.maxEntries) return add(rec, `${at}:count-over:${len}>${s.maxEntries}`);
