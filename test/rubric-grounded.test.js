@@ -247,27 +247,31 @@ test("groundedValues: hostile text (lone surrogates, mixed scripts, every gramma
 
 // ---- linearity: a fast default-suite shape test (the 5 MiB cases are in `npm run bench:rubric`) ----------------------------------------------
 
-test("the scan is linear: 4x the text costs under 10x (16 KiB -> 64 KiB, best of 3) for every hostile shape", () => {
+test("the scan is linear: 4x the text costs under 6x the character reads (16 KiB -> 64 KiB) for every hostile shape", () => {
   const shapes = { digits: "7", commas: "1,", dots: "1.", dashes: "-", colons: ":", dollars: "$", mixed: "09:27 AM 1.2k $5USD (5) -5 −5 a.m. ", dateRuns: "1-1-", amounts: "$1$", chain: "1.1.1.", numbers: "1 ", times: "12:05 AM " };
   const values = [{ kind: "number", value: 5 }, { kind: "date", value: "2026-11-18" }, { kind: "time", value: "09:00" }];
-  const best = (text) => {
-    let b = Infinity;
-    for (let i = 0; i < 3; i++) {
-      const t = process.hrtime.bigint();
+  // Count work, not time: every character the scan reads goes through charCodeAt / codePointAt, so the count is exact and the same on any machine.
+  const proto = String.prototype;
+  const { charCodeAt, codePointAt } = proto;
+  const reads = (text) => {
+    let n = 0;
+    proto.charCodeAt = function (i) { n++; return charCodeAt.call(this, i); };
+    proto.codePointAt = function (i) { n++; return codePointAt.call(this, i); };
+    try {
       groundedValues(values, text);
-      b = Math.min(b, Number(process.hrtime.bigint() - t));
+    } finally {
+      proto.charCodeAt = charCodeAt;
+      proto.codePointAt = codePointAt;
     }
-    return b;
+    return n;
   };
   for (const [name, unit] of Object.entries(shapes)) {
     const mk = (bytes) => unit.repeat(Math.ceil(bytes / unit.length));
-    best(mk(4096)); // warm up
-    const small = best(mk(16 * 1024));
-    const large = best(mk(64 * 1024));
-    // Cost shape: linear. The text grows 4x (16 KiB -> 64 KiB), so the ideal ratio is ~4x; a quadratic scan lands near 16x.
-    // 10x, not 8x: on an idle machine the worst shape (dollars/chain/dateRuns) measured ~5.6x, and 8x flaked once in a
-    // full-suite run under load. 10x is the margin that still catches a quadratic scan.
-    assert.ok(large < Math.max(small, 200_000) * 10, `${name}: ${small} ns -> ${large} ns is not linear`);
+    const small = reads(mk(16 * 1024));
+    const large = reads(mk(64 * 1024));
+    assert.ok(small > 16 * 1024, `${name}: the counter saw only ${small} reads, so it is not counting the scan`);
+    // The text grows 4x, so the ideal ratio is 4x; a quadratic scan lands near 16x. The count is exact, so 6x leaves room for edge effects only.
+    assert.ok(large < small * 6, `${name}: ${small} reads -> ${large} reads is not linear`);
   }
 });
 
