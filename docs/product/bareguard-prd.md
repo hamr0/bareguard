@@ -253,6 +253,20 @@ The idea worth keeping is the SIGNED, portable, attenuating grant. bareguard's g
 
 Status: IDEA, parked. No live caller asks for it ("No live caller = no build"). Revisit only when a real harness needs cross-process grants. bareguard takes no dependency on Tenuo.
 
+### 7.2 Attenuating grant chain (IDEA, parked 2026-12-07)
+
+Source: hamr, 2026-12-07. Prior art: Biscuit, UCAN, macaroons, and Tenuo (§7.1).
+
+The idea: in rwx mode a child agent's grant must be a subset of its parent's on every axis. Letters shrink. Targets (paths, hosts, branches) are equal or narrower, for example `feat/ui` inside `feat/*`. Caps (budget, depth, expiry) are no more than the parent has LEFT. Each grant record carries its parent grant's hash, so the audit log can prove afterwards what each agent held. Signatures are needed only if grants cross machines, and the gate signs, never the agent.
+
+Already shipped: letters only shrink, because `gate.clampRwxLetters()` (§23.9) runs in the parent's gate at spawn. `limits.maxDepth` and `limits.maxChildren` cap depth and child count. Every audit line carries `parent_run_id` and `spawn_depth`. Children share the parent's budget file, so the pool can never exceed what the parent has left (there are no per-child sub-budgets).
+
+Already parked on purpose: a hash-chained audit log (`docs/product/non-roadmap.md`, row "Hash-chain tamper-evidence"; `docs/wiki/releases-roadmap.md`, "Future features", "Tamper-evident audit"), since the multi-writer lock-free log cannot carry a global chain without a per-emit lock. Signed grants: §7.1.
+
+The one real gap: targets inside the parent's. bareguard does not compare a child gate's `fs` scopes, `net.allowDomains` or other target config against the parent's; the harness builds the child gate. If ever built, normalise targets before comparing (`feat/../main`, symlinks, wildcard hosts). Attenuation limits power, not intent.
+
+Status: IDEA, parked. No live caller asks for it ("No live caller = no build"). Revisit when a real harness (barebox, bareloop, fwdloop) needs a child's targets checked against its parent's.
+
 ## 8. The thirteen primitives
 
 Each is one file, ~30–180 LOC, composes through the single gate. **Severity

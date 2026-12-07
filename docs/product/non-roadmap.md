@@ -30,7 +30,7 @@ When users ask for these, point them here.
 | Web UI for the audit log                             | JSONL is grep-able. UIs are downstream of the file.                              |
 | Anomaly detection on audit log                       | Same — downstream.                                                               |
 | Log rotation                                         | `logrotate` exists. README documents the pattern.                                |
-| Hash-chain tamper-evidence                           | Opt-in flag in v0.x at earliest, or sibling library. Not v1 default. Now a parked **future-feature candidate** — see PRD §19 "Future features": the multi-writer lock-free log can't carry a global chain without a per-emit lock, so the per-`run_id`-vs-global tradeoff + signing story need design first. |
+| Hash-chain tamper-evidence                           | Opt-in flag in v0.x at earliest, or sibling library. Not v1 default. Now a parked **future-feature candidate** — see `docs/wiki/releases-roadmap.md` "Future features" → "Tamper-evident audit": the multi-writer lock-free log can't carry a global chain without a per-emit lock, so the per-`run_id`-vs-global tradeoff + signing story need design first. |
 
 ## Out of scope — framework features
 
