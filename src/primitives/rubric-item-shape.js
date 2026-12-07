@@ -8,7 +8,7 @@
 //
 // Cost shape: linear in the output (every item, key, string and nested object is read a constant number of times); no regex is built
 // from input. Work is capped: `MAX_LIST` items, `MAX_LIST_ENTRIES` entries per `list`, and `MAX_TOTAL_ENTRIES` list entries in total per check
-// (RULED #91: counted before the walk, by multiplicity, so a shared array counts once per place). Never throws on hostile output: a throwing getter or a revoked Proxy
+// (RULED #91: counted DURING the walk, as each list's length is read and before its entries, by multiplicity, so a shared array counts once per place; the walk stops at the first list past the cap). Never throws on hostile output: a throwing getter or a revoked Proxy
 // is a red `unreadable` item, a lying `length` is bounded by `MAX_LIST`.
 
 import { clip, MAX_ITEMS, MAX_LIST, MAX_LIST_ENTRIES, MAX_TOTAL_ENTRIES, typeName } from "./rubric.js";
@@ -279,16 +279,10 @@ function planFields(fields) {
   return { list, deps, triggers: new Set(deps.map((p) => p.when.trigger)) };
 }
 
-/** True when the plan (or a nested object plan) holds a `list` field: only then does the entry pre-pass run. */
-function hasListField(plan) {
-  return plan.list.some((p) => p.kind === "list" || (p.kind === "object" && hasListField(p.sub)));
-}
-
 function planOf(c) {
   let p = plans.get(c);
   if (p === undefined) {
     p = { fields: c.fields, ...planFields(c.fields), compare: [], unique: [], want: new Set() };
-    p.hasList = hasListField(p);
     for (const e of c.compare ?? []) {
       p.compare.push({ field: e.field, op: e.op, to: e.to, kind: resolveItemPath(c.fields, e.field).spec.kind });
       p.want.add(e.field).add(e.to);
@@ -328,6 +322,8 @@ function checkList(rec, at, p, v, i, depth) {
     return add(rec, `${at}:unreadable`); // Array.isArray or length threw
   }
   if (!Number.isInteger(len) || len < 0) return add(rec, `${at}:unreadable`);
+  rec.entries += Math.min(len, MAX_LIST_ENTRIES + 1); // RULED #91: counted as the length is read, before any entry is; a lying length counts at most one past the per-list cap
+  if (rec.entries > MAX_TOTAL_ENTRIES) return; // the item loop sees this and stops the whole walk
   if (len > MAX_LIST_ENTRIES) return add(rec, `${at}:too-many:${len}>${MAX_LIST_ENTRIES}`);
   if (s.minEntries !== undefined && len < s.minEntries) return add(rec, `${at}:count-under:${len}<${s.minEntries}`);
   if (s.maxEntries !== undefined && len > s.maxEntries) return add(rec, `${at}:count-over:${len}>${s.maxEntries}`);
@@ -483,30 +479,8 @@ function uniqueRed(rec, i, k, e, first, vals) {
 }
 
 /**
- * Pre-pass (RULED #91): list entries held by one item's `list` fields (nested objects too), added to `acc.n`. Reads each list's length the
- * way `checkList` does; a throw or a non-array adds nothing (the walk reports it). One list counts at most MAX_LIST_ENTRIES + 1.
- */
-function countEntries(sub, obj, acc) {
-  for (const p of sub.list) {
-    if (p.kind !== "list" && p.kind !== "object") continue;
-    try {
-      const v = Object.hasOwn(obj, p.name) ? obj[p.name] : undefined;
-      if (p.kind === "object") {
-        if (v !== null && typeof v === "object" && !Array.isArray(v)) countEntries(p.sub, v, acc);
-      } else if (Array.isArray(v)) {
-        const len = v.length;
-        if (Number.isInteger(len) && len > 0) acc.n += Math.min(len, MAX_LIST_ENTRIES + 1);
-      }
-    } catch {
-      /* unreadable: the walk reports it */
-    }
-    if (acc.n > MAX_TOTAL_ENTRIES) return;
-  }
-}
-
-/**
  * Evaluate an `itemShape` check against the raw value of its `field`. Returns `{}` (green) or `{ gap }`.
- * Whole-field gaps, in this order: `not-a-list`, `too-many`, `count-under`, `count-over`, `too-many-entries` (list entries over MAX_TOTAL_ENTRIES in total, counted before any item is walked); otherwise one `item-shape` gap whose `items` are
+ * Whole-field gaps, in this order: `not-a-list`, `too-many`, `count-under`, `count-over`, `too-many-entries` (list entries over MAX_TOTAL_ENTRIES in total, counted during the walk; the walk stops there and only this gap is returned); otherwise one `item-shape` gap whose `items` are
  * `#<i>:<dotted path>:<reason>` (at most MAX_ITEMS, `itemsTotal` when cut).
  */
 export function evalItemShape(c, value) {
@@ -522,19 +496,7 @@ export function evalItemShape(c, value) {
   if (c.minItems !== undefined && len < c.minItems) return { gap: { kind: "count-under", measured: len, limit: c.minItems, direction: "at-least" } };
   if (c.maxItems !== undefined && len > c.maxItems) return { gap: { kind: "count-over", measured: len, limit: c.maxItems, direction: "at-most" } };
   const plan = planOf(c);
-  if (plan.hasList) {
-    const acc = { n: 0 };
-    for (let i = 0; i < len && acc.n <= MAX_TOTAL_ENTRIES; i++) {
-      try {
-        const item = value[i];
-        if (item !== null && typeof item === "object" && !Array.isArray(item)) countEntries(plan, item, acc);
-      } catch {
-        /* unreadable item: the walk reports it */
-      }
-    }
-    if (acc.n > MAX_TOTAL_ENTRIES) return { gap: { kind: "too-many-entries", measured: acc.n, limit: MAX_TOTAL_ENTRIES } };
-  }
-  const rec = { items: [], total: 0 };
+  const rec = { items: [], total: 0, entries: 0 }; // entries: list entries walked so far, every list of every item (RULED #91)
   const cx = plan.want.size > 0 ? { want: plan.want, vals: new Map(), read: null } : null; // per item: the values a compare or key reads
   const firsts = plan.unique.map(() => new Map()); // per uniqueBy entry: key -> the index of the FIRST item that held it
   for (let i = 0; i < len; i++) {
@@ -553,6 +515,7 @@ export function evalItemShape(c, value) {
     } catch {
       add(rec, `#${i}:unreadable`); // reading the item itself threw (a revoked Proxy element, a throwing index getter); nothing was added for it yet
     }
+    if (rec.entries > MAX_TOTAL_ENTRIES) return { gap: { kind: "too-many-entries", measured: rec.entries, limit: MAX_TOTAL_ENTRIES } }; // whole-field gap only: partial item reds are dropped
   }
   if (rec.total === 0) return {};
   return { gap: { kind: "item-shape", items: rec.items, ...(rec.total > rec.items.length ? { itemsTotal: rec.total } : {}) } };
