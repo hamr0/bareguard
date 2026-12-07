@@ -241,6 +241,18 @@ library or somebody else's problem. (bareguard-prd.md:178-187)
 `guardrails-ai`. A user building a coding agent uses bareguard. A user doing
 both imports both. (bareguard-prd.md:191-203)
 
+### 7.1 Prior art: Tenuo (IDEA, parked 2026-12-07)
+
+Source: https://github.com/tenuo-ai/tenuo (README read 2026-12-07; the docs site was not read). Apache-2.0. Rust core, Python and TypeScript SDKs. It runs in-process as `@guard` or at a boundary (MCP server, gateway, sidecar); Tenuo Cloud is optional.
+
+Mechanism: a signed "warrant" lists allowed tools, argument constraints (11 types, such as Range and Pattern), the holder's public key and an expiry. The holder signs each call, and it is verified offline against a trusted root key plus local revocation state. Delegation can only narrow ("Subtractive Delegation"). Signed human approval is optional. Its README warns that an in-process guard alone does not isolate an untrusted agent.
+
+Overlap with bareguard: Axis A tool gating, argument limits, human ask, and rwx delegation, which also only attenuates. Per its README, Tenuo has no budgets and no check of agent output ("the check never asks the model"), which is the rubric's half.
+
+The idea worth keeping is the SIGNED, portable, attenuating grant. bareguard's grant comes from gate config in one process, and rwx clamping is not signed. A signed grant would matter only if a grant must cross a process or machine boundary, for example a parent harness handing a child on another host a verifiable, narrower grant.
+
+Status: IDEA, parked. No live caller asks for it ("No live caller = no build"). Revisit only when a real harness needs cross-process grants. bareguard takes no dependency on Tenuo.
+
 ## 8. The thirteen primitives
 
 Each is one file, ~30–180 LOC, composes through the single gate. **Severity
