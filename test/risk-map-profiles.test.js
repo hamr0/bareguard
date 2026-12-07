@@ -1,16 +1,17 @@
 // The three starter profiles in docs/wiki/agent-risk-map.md are read FROM the page
 // and run against a real Gate, so the doc cannot drift from the code (ruling #86).
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { Gate } from "../src/index.js";
 import { REAL_TMPDIR } from "./_helpers.js";
 
 // The page's placeholder root is swapped for a real resolved temp dir (a scope root must be a
 // real, absolute, non-symlink path on every OS); the rest of the JSON stays as on the page.
 const ROOT = mkdtempSync(path.join(REAL_TMPDIR, "bareguard-profile-"));
+after(() => rmSync(ROOT, { recursive: true, force: true }));
 const PLACEHOLDER = "/path/to/project";
 const at = (...p) => path.join(ROOT, ...p);
 let substituted = 0;
