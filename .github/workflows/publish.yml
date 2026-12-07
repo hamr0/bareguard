@@ -1,6 +1,7 @@
 # The npm publish workflow: trusted publishing via OIDC (no NPM_TOKEN),
 # idempotent (skips a version already on the registry), and it asserts the END
 # STATE rather than trusting npm's exit code.
+# It also refuses to publish unless the CI workflow has passed on this exact commit.
 #
 # Manual by default: it runs only when you click "Run workflow" (or via the
 # CLI). To also auto-publish when you cut a GitHub Release, add back:
@@ -20,6 +21,7 @@ on:
 
 permissions:
   contents: read
+  actions: read             # lets the CI-passed check list workflow runs
   id-token: write           # required: lets npm mint OIDC credentials
 
 concurrency:                # never let two publish runs race
@@ -31,6 +33,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      # Publish only code CI has already passed. 0.43.0 went to npm 18 s after CI
+      # started on main, and that CI run then failed. Fails fast, never waits:
+      # when CI is still running, wait for it, then rerun this workflow. Any CI
+      # event counts (push or pull_request); a rerun that went green counts too.
+      - name: CI passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=50" \
+            --jq '[.workflow_runs[] | select(.status=="completed" and .conclusion=="success")] | length')
+          if [ "$passed" -eq 0 ]; then
+            echo "::error::CI has not passed on $GITHUB_SHA (still running, failed, or never ran). Wait for or rerun CI on this commit, then rerun this workflow."
+            echo "CI runs found for this commit:"
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=50" \
+              --jq '.workflow_runs[] | "\(.event) \(.status) \(.conclusion)"'
+            exit 1
+          fi
       - uses: actions/setup-node@v6
         with:
           # Native-addon repos (e.g. better-sqlite3) may need `20` instead if the
