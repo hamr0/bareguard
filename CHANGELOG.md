@@ -5,6 +5,10 @@ All notable changes to bareguard are documented here. Format: [Keep a Changelog]
 
 ## [Unreleased]
 
+### Added
+
+- **`cells` `rowCount` and `table` `noEmptyRows` (ruling #92).** `cells` `rowCount` (`{ value }` claim, optional `range`, no `column`) counts every row handed over in scope, blank cells and empty rows included, so "how many rows" no longer goes red on a blank `Id` the way `count` does; the `table` `rowCount` (`n` signed) is unchanged. `table` `noEmptyRows` (opt-in, optional `range`) is red `empty-rows` when a row in scope has every cell blank; the gap carries row numbers only. Both are new op names, so no `rubricSha` changes; neither takes `decimals`. One table per input: split a multi-table file before handing it over. `rubricVocabulary` lists both with a tested worked example.
+
 ### Changed
 
 None of these changes the npm package's behaviour.

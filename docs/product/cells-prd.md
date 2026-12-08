@@ -113,7 +113,7 @@ dates out of those strings (Law 11, §2), that reading is SemVer surface.
    between. Out: business days (they need a holiday calendar).
 4. **Conditions.** Number `>` `>=` `<` `<=` `=` and between; text equals exactly (no wildcards); empty /
    notEmpty; AND only, no OR.
-5. **Shape checks** (`table`). `allNumbers`, `allDates`, `noEmpty`, `noDuplicates`, `rowCount`.
+5. **Shape checks** (`table`). `allNumbers`, `allDates`, `noEmpty`, `noDuplicates`, `rowCount`, `noEmptyRows` (§13).
 6. **Write side, before table vs after table** (`diff`, signed key column). `onlyColumnsChanged`,
    `rowsAdded` / `rowsDeleted` exactly N, a column matches a row-math rule, untouched cells
    byte-identical. No live caller today (fwd: no use; loop: not yet).
@@ -312,7 +312,7 @@ Derivation (a conflict with today's code, below): there is no structured claim d
 
 | Op | Schema (all `additionalProperties: false`) |
 |---|---|
-| `count`, `countEmpty`, `countIf`, `uniqueCount`, `daysBetween`, `daysSince` with `cell` | `{ value: integer }` required |
+| `count`, `countEmpty`, `rowCount`, `countIf`, `uniqueCount`, `daysBetween`, `daysSince` with `cell` | `{ value: integer }` required |
 | `sum`, `sumIf`, `average`, `averageIf`, `median`, `min`, `max`, `percentOfTotal` | `{ value: number }` required |
 | `found` | `{ value: boolean }` |
 | `lookup` | `{ value }` typed from the CHECK's signed `valueKind`: `number` is number, `text` and `date` are string (fwdloop's `string \| number` is looser than needed: the check says which) |
@@ -416,7 +416,7 @@ Not read as a number, so no style: `count`, `countEmpty`, `duplicates`, `groupTo
 
 ### 12.4 Refused at `createRubric`
 
-`decimals` that is not a list of 1 to 50 entries; an entry that is not `{ column, decimal }`; an unknown key; a `decimal` other than `"."` or `","`; a duplicate column; an entry for a column the check does not read as a number (per 12.3); a column that is also a `dateFormats` column (a column is read one way); `decimals` on an op that never reads a number (`count`, `countEmpty`, `duplicates`, `daysBetween`, `earliest`, `latest`, `allDates`, `noEmpty`, `noDuplicates`, `rowCount`, `onlyColumnsChanged`, `untouchedIdentical`, `rowsAdded`, `rowsDeleted`: "is not a recognised field"). A runtime check that arrives without passing `createRubric` and reads a number column simply uses the entry it carries.
+`decimals` that is not a list of 1 to 50 entries; an entry that is not `{ column, decimal }`; an unknown key; a `decimal` other than `"."` or `","`; a duplicate column; an entry for a column the check does not read as a number (per 12.3); a column that is also a `dateFormats` column (a column is read one way); `decimals` on an op that never reads a number (`count`, `countEmpty`, `rowCount` (cells and table), `duplicates`, `daysBetween`, `earliest`, `latest`, `allDates`, `noEmpty`, `noEmptyRows`, `noDuplicates`, `onlyColumnsChanged`, `untouchedIdentical`, `rowsAdded`, `rowsDeleted`: "is not a recognised field"). A runtime check that arrives without passing `createRubric` and reads a number column simply uses the entry it carries.
 
 ### 12.5 Surface
 
@@ -425,3 +425,23 @@ Not read as a number, so no style: `count`, `countEmpty`, `duplicates`, `groupTo
 ### 12.6 Amendment (2026-12-06): `found` with `valueKind: "number"` flags unreadable cells
 
 A fix of a fake green, found by bareloop in testing (hamr, 2026-12-06). `found` treated a cell it could not read as "not that number", so on a comma column without `decimals` the needle `99.90` with claim `false` was green. Now `found` with `valueKind: "number"` follows the other number ops: a blank cell is skipped; a non-blank cell that does not read is `unreadable-cell` (items `<row>:<column>`), red even when the needle is found elsewhere (like `sum` and `uniqueCount`). Every row is scanned, so every unreadable cell is reported. `valueKind: "text"` is unchanged.
+
+## 13. Row count claim and empty-row check (RULED #92, 2026-12-08; unreleased, no version picked)
+
+Ruling #92 (rubric-prd.md §12), hamr; shape confirmed by fwdloop. fwdloop's step answers "how many rows", but `cells` `count` needs a column and skips blank cells, so an honest row count goes red: table `Id,Name` / `,x` / `2,y`, `count` on `Id` with claim `{ value: 2 }` is red. Two new opt-in ops (a check that does not sign them keeps its `rubricSha` and every verdict).
+
+### 13.1 `cells` `rowCount`
+
+`{ rule: "cells", table, op: "rowCount", claim: "<id>" }`, optional `range`. The claim is `{ value: integer }`. bareguard counts EVERY data row it was handed within scope (blank cells and fully empty rows included) and compares with the scalar compare `count` uses (`value-mismatch`). No `column`. The `table` op `rowCount` (`n` signed in the spec) is unchanged: for `table` the spec signs n, for `cells` the worker claims N. The name is the same in both rules on purpose: one meaning, the number of rows.
+
+### 13.2 `table` `noEmptyRows`
+
+`{ rule: "table", table, op: "noEmptyRows" }`, optional `range`. Red `empty-rows` when any row in scope has every cell blank (a blank is empty or whitespace only, the same test as `noEmpty`). The gap carries row numbers only, never cell text. A separator-only line such as `,` that the reader hands over as a row of `""` cells is such a row. A table with no rows is green.
+
+### 13.3 One table per input
+
+An input is ONE table. A file holding several tables split by a blank line is garbage in, garbage out; splitting is the caller's job, before the table is handed over. `noEmptyRows` lets a spec catch a fully empty row early.
+
+### 13.4 Refused at `createRubric`
+
+Neither op reads a number, so `decimals` on either is "is not a recognised field" (12.4). `rowCount` under `cells` takes no `column`.
