@@ -4,12 +4,12 @@ import { evaluate, makeEnv } from "../src/primitives/rubric-cells.js";
 
 export const MISSING = Symbol("missing"); // the claim field is absent
 const DIFF_OPS = new Set(["onlyColumnsChanged", "untouchedIdentical", "rowsAdded", "rowsDeleted", "newColumnRule"]);
-const TABLE_OPS = new Set(["allNumbers", "allDates", "noEmpty", "noDuplicates", "rowCount", "rowMath"]);
-export const ruleOf = (op) => (DIFF_OPS.has(op) ? "diff" : TABLE_OPS.has(op) ? "table" : "cells");
+const TABLE_OPS = new Set(["allNumbers", "allDates", "noEmpty", "noDuplicates", "rowCount", "rowMath", "noEmptyRows"]);
+export const ruleOf = (op, rule) => (rule === "cells" ? "cells" : DIFF_OPS.has(op) ? "diff" : TABLE_OPS.has(op) ? "table" : "cells");
 
 /** Run one check through the engine; verdict "green" | "red" | "stopped". `claim` is the claim OBJECT (or MISSING). */
 export function runCheck(check, tables, claim) {
-  const rule = ruleOf(check?.op);
+  const rule = ruleOf(check?.op, check?.rule);
   const c = rule === "cells" ? { claim: "c", ...check } : check;
   const env = makeEnv(new Map(), () => tables, () => (claim === MISSING ? { missing: true } : { value: claim }));
   const r = evaluate(rule, c, env);

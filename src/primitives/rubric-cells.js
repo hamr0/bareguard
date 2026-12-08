@@ -171,6 +171,7 @@ const OPS = {
     daysSince: { req: ["asOf", "dateFormats"], opt: ["cell", "column", R, "where", "allowEmpty"], summary: "whole days from a date to the signed asOf date (asOf minus the date)" },
     earliest: { req: ["column", "dateFormats"], opt: [R], summary: "the earliest date of column" },
     latest: { req: ["column", "dateFormats"], opt: [R], summary: "the latest date of column" },
+    rowCount: { req: [], opt: [R], summary: "every row handed over (blank cells and empty rows included)" },
   },
   table: {
     allNumbers: { req: ["column"], opt: [R, "allowEmpty"], summary: "every cell of column reads as a number (a blank is a violation unless allowEmpty)" },
@@ -179,6 +180,7 @@ const OPS = {
     noDuplicates: { req: ["column"], opt: [R], summary: "no value occurs twice in column (blanks ignored)" },
     rowCount: { req: ["n"], opt: [R], summary: "exactly n rows" },
     rowMath: { req: ["fn", "a", "b", "result"], opt: [R, "where", "tolerance", "allowEmpty"], float: true, summary: "on every (matching) row, result = a fn b; b is a column name or { const: number }" },
+    noEmptyRows: { req: [], opt: [R], summary: "no row with every cell blank" },
   },
   diff: {
     onlyColumnsChanged: { req: ["columns"], opt: [], summary: "between before and after (rows aligned by keyColumn) only the listed columns differ; a removed column is always red; compares aligned keys only and does NOT notice added or deleted rows (pair it with rowsAdded / rowsDeleted)" },
@@ -233,7 +235,7 @@ const T = {
 const one = (t) => ({ forms: [{ props: [["value", t]] }] });
 /** @type {Record<string, {forms: {props: any[][], with?: string, when?: string}[], join?: string, suffix?: string, merge?: boolean}>} */
 const CLAIM_SPEC = {
-  count: one(T.int), countEmpty: one(T.int), countIf: one(T.int), uniqueCount: one(T.int), daysBetween: one(T.int),
+  count: one(T.int), rowCount: one(T.int), countEmpty: one(T.int), countIf: one(T.int), uniqueCount: one(T.int), daysBetween: one(T.int),
   sum: one(T.num), sumIf: one(T.num), average: one(T.num), averageIf: one(T.num), median: one(T.num), min: one(T.num), max: one(T.num), percentOfTotal: one(T.num),
   found: one(T.bool),
   lookup: one(T.lookupValue),
@@ -357,6 +359,7 @@ const EXAMPLES = {
     daysSince: { check: { column: "Due", asOf: "2026-10-31", dateFormats: ISO_DUE }, claim: { days: { 2: 30, 3: 11, 4: 0 } } },
     earliest: { check: { column: "Due", dateFormats: ISO_DUE }, claim: { value: "2026-10-01" } },
     latest: { check: { column: "Due", dateFormats: ISO_DUE }, claim: { value: "2026-10-31" } },
+    rowCount: { check: {}, claim: { value: 3 } },
   },
   table: {
     allNumbers: { check: { column: "Amount" } },
@@ -365,6 +368,7 @@ const EXAMPLES = {
     noDuplicates: { check: { column: "Id" } },
     rowCount: { check: { n: 3 } },
     rowMath: { check: { ...TAX_ROW, allowEmpty: true } },
+    noEmptyRows: { check: {} },
   },
   diff: {
     onlyColumnsChanged: { check: { columns: ["Tax", "Total"] } },
@@ -921,6 +925,9 @@ function runCells(plan, env, ctx) {
       compareScalar(ctx, scalar(claim), a, 0, false);
       return;
     }
+    case "rowCount":
+      compareScalar(ctx, scalar(claimOf(["value"])), rows.length, 0, false);
+      return;
     case "countIf": {
       const conds = compileConds(t, plan);
       const claim = claimOf(["value"]);
@@ -1373,6 +1380,11 @@ function runTable(plan, env, ctx) {
     return;
   }
   if (op === "rowMath") return rowMath(ctx, t, plan, rows);
+  if (op === "noEmptyRows") {
+    const e = rows.filter((r) => r.cells.every(isBlank)).map((r) => r.rowNumber);
+    if (e.length) gap(ctx, "empty-rows", e);
+    return;
+  }
   const i = colIdx(t, plan.column);
   const allow = plan.allowEmpty === true;
   if (op === "noEmpty") {

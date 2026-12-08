@@ -256,8 +256,8 @@ for (const rule of ["cells", "table", "diff"]) {
 
 test("vocabulary: cells, table and diff list their ops with requires, allows and (cells) the claim shape; description is generated", () => {
   const v = rubricVocabulary.rules;
-  assert.deepEqual(Object.keys(v.cells.ops), ["count", "countEmpty", "countIf", "sum", "sumIf", "average", "averageIf", "median", "min", "max", "found", "lookup", "rows", "topN", "uniqueCount", "duplicates", "groupTotals", "percentOfTotal", "band", "daysBetween", "daysSince", "earliest", "latest"]);
-  assert.deepEqual(Object.keys(v.table.ops), ["allNumbers", "allDates", "noEmpty", "noDuplicates", "rowCount", "rowMath"]);
+  assert.deepEqual(Object.keys(v.cells.ops), ["count", "countEmpty", "countIf", "sum", "sumIf", "average", "averageIf", "median", "min", "max", "found", "lookup", "rows", "topN", "uniqueCount", "duplicates", "groupTotals", "percentOfTotal", "band", "daysBetween", "daysSince", "earliest", "latest", "rowCount"]);
+  assert.deepEqual(Object.keys(v.table.ops), ["allNumbers", "allDates", "noEmpty", "noDuplicates", "rowCount", "rowMath", "noEmptyRows"]);
   assert.deepEqual(Object.keys(v.diff.ops), ["onlyColumnsChanged", "untouchedIdentical", "rowsAdded", "rowsDeleted", "newColumnRule"]);
   for (const [op, d] of Object.entries(v.cells.ops)) assert.equal(typeof d.claim, "string", `cells.${op} describes its claim shape`);
   for (const rule of ["cells", "table", "diff"]) for (const [op, d] of Object.entries(v[rule].ops)) {
@@ -506,7 +506,7 @@ test("vocabulary: every op has a worked example (signed check + claim) and every
       n++;
     }
   }
-  assert.equal(n, 34);
+  assert.equal(n, 36);
 });
 
 test("vocabulary examples are mutation-sensitive: a wrong claim on each cells example is red, not green", async () => {

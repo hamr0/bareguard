@@ -134,7 +134,7 @@ const CLAIM_PROSE = {
   groupTotals: "{ totals: [{ group: string, total: number }] }",
   percentOfTotal: "{ value: number }",
   band: '{ bands: { "<rowNumber>": "<band name>" } }',
-  daysBetween: "{ value: integer }",
+  daysBetween: "{ value: integer }", rowCount: "{ value: integer }",
   daysSince: '{ value: integer } with `cell`; { days: { "<rowNumber>": integer } } with `column` (exactly one of cell, column)',
   earliest: "{ value: date in the column's signed format }", latest: "{ value: date in the column's signed format }",
 };
@@ -153,7 +153,7 @@ test("the vocabulary's claim prose is byte-identical to the strings written befo
 const cellsExamples = examples.filter((e) => e.rule === "cells");
 
 test("claimSchema: every cells op example's claim validates, and the claim keys are exactly the structured table's", () => {
-  assert.equal(cellsExamples.length, 23);
+  assert.equal(cellsExamples.length, 24);
   for (const { op, check, output } of cellsExamples) {
     const s = claimSchema(check);
     assert.ok(s, op);
@@ -340,7 +340,7 @@ test("checkSchema: every vocabulary field of the rules is a property; column enu
   }
   const cellsOps = Object.keys(V.rules.cells.ops);
   const tableOps = Object.keys(V.rules.table.ops);
-  assert.deepEqual(checkSchema({ rules: ["cells", "table"], columns: HEADER, tables: ["t"] }).properties.op.enum, [...cellsOps, ...tableOps]);
+  assert.deepEqual(checkSchema({ rules: ["cells", "table"], columns: HEADER, tables: ["t"] }).properties.op.enum, [...new Set([...cellsOps, ...tableOps])]); // rowCount is in both rules: one enum entry
   assert.ok(!JSON.stringify(checkSchema({ rules: ["cells", "table"], columns: HEADER, tables: ["t"] })).includes("oneOf"));
 });
 
@@ -656,7 +656,7 @@ test("claimSchema: every op example's box has required keys, or an anyOf of requ
     }
     assert.ok(s.required !== undefined || (Array.isArray(s.anyOf) && s.anyOf.every((a) => Array.isArray(a.required))), `${e.op}: required or anyOf of required`);
   }
-  assert.equal(cellsExamples.length, 23);
+  assert.equal(cellsExamples.length, 24);
 });
 
 // The documented keyword lists (claimSchema JSDoc, cells-prd 11.5): a caller with a strict structured-output provider reads them.

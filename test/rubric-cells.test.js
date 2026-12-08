@@ -447,3 +447,29 @@ test("gap order: row math empty-operand precedes row-math-mismatch", () => {
   const r = runCheck({ id: "m", op: "rowMath", table: "t", fn: "add", a: "A", b: "B", result: "R" }, t);
   assert.deepEqual(r.gaps.map((g) => g.kind), ["empty-operand", "row-math-mismatch"]);
 });
+
+// RULED #92: cells `rowCount` (the worker claims N; every row handed over counts) and table `noEmptyRows`.
+const RC = (extra = {}) => ({ id: "rc", rule: "cells", op: "rowCount", table: "t", ...extra });
+const fwdT = { t: mk(["Id", "Name"], [["", "x"], ["2", "y"]]) };
+T("fwd repro: count on Id skips the blank, claim 2 is red", base("count", { column: "Id" }), fwdT, { value: 2 }, "red");
+T("cells rowCount counts a row with a blank cell (claim 2 green)", RC(), fwdT, { value: 2 }, "green");
+T("cells rowCount red on claim 1", RC(), fwdT, { value: 1 }, "red", "value-mismatch");
+T("cells rowCount counts fully empty and separator-only rows", RC(), { t: mk(["Id", "Name"], [["", ""], ["2", "y"], ["  ", ""]]) }, { value: 3 }, "green");
+T("cells rowCount over a range counts the scoped rows", RC({ range: { from: 3, to: 4 } }), { t: mk(["Id"], [["a"], ["b"], ["c"], ["d"]]) }, { value: 2 }, "green");
+T("cells rowCount over a range, wrong claim is red", RC({ range: { from: 3, to: 4 } }), { t: mk(["Id"], [["a"], ["b"], ["c"], ["d"]]) }, { value: 4 }, "red");
+T("cells rowCount of a table with no rows is 0", RC(), { t: mk(["Id"], []) }, { value: 0 }, "green");
+T("cells rowCount: claim missing is red", RC(), fwdT, MISSING, "red", "claim-missing");
+T("cells rowCount: a string claim is malformed", RC(), fwdT, { value: "2" }, "red", "claim-malformed");
+
+const NER = (extra = {}) => ({ id: "ner", rule: "table", op: "noEmptyRows", table: "t", ...extra });
+const withEmpty = { t: mk(["Id", "Name"], [["a", "SECRETNAME"], ["", ""], ["x", ""], [" ", "\t"]]) };
+T("noEmptyRows green when every row has a cell", NER(), fwdT, undefined, "green");
+T("noEmptyRows green on a table with no rows", NER(), { t: mk(["Id"], []) }, undefined, "green");
+T("noEmptyRows red on separator-only rows, gap names row numbers", NER(), withEmpty, undefined, "red", "empty-rows");
+test("noEmptyRows gap carries row numbers only", () => {
+  const r = runCheck(NER(), withEmpty, undefined);
+  assert.deepEqual(r.gaps.map((g) => [g.kind, g.items]), [["empty-rows", ["3", "5"]]]);
+  assert.ok(!JSON.stringify(r.gaps).includes("SECRETNAME"));
+});
+T("noEmptyRows range excludes an empty row outside it", NER({ range: { from: 2, to: 2 } }), withEmpty, undefined, "green");
+T("noEmptyRows range includes an empty row inside it", NER({ range: { from: 2, to: 3 } }), withEmpty, undefined, "red", "empty-rows");

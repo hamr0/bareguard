@@ -202,6 +202,8 @@ test("createRubric: decimals is not a recognised field on an op that never reads
     cells("earliest", { column: "Amount", dateFormats: [{ column: "Amount", format: "YYYY-MM-DD" }] }),
     { id: "x", rule: "table", table: "t", op: "noEmpty", column: "Amount" },
     { id: "x", rule: "table", table: "t", op: "rowCount", n: 5 },
+    { id: "x", rule: "table", table: "t", op: "noEmptyRows" },
+    cells("rowCount", {}),
   ]) bad({ ...c, decimals: COMMA }, /decimals is not a recognised field/);
   bad({ id: "x", rule: "diff", before: "t", after: "t2", keyColumn: "Customer", op: "untouchedIdentical", decimals: COMMA }, /decimals is not a recognised field/, { t: SHEET });
 });
