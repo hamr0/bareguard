@@ -428,7 +428,7 @@ ceiling. (bareguard-prd.md:344-350)
 The library no longer offers a "trust shortcut" via allowlist — that was the
 foot-gun. (bareguard-prd.md:352-358)
 
-### 9.3 Closed defaults: unset means ask (ruling #86; BUILT)
+### 9.3 Closed defaults: unset means ask (ruling #86; BUILT, released in 0.40.0)
 
 **RULED (hamr, 2026-12-01; picks the same day changed the first draft from "deny" to "ask").** Built in one breaking release (the version number is not picked and is not written here). Every "Today" fact below was probed on a fresh `new Gate({audit:{path:null}})` before the change.
 

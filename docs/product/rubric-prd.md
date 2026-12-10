@@ -1462,7 +1462,7 @@ be specified further as real pages come in (the first, bareloop's Google Flights
   page count per label (F1 makes several per URL normal); what counts as "the same host" (redirects, subdomains); whether the registration
   call is a new gate method (harness-only, like `recordAccept`). None of this is decided.
 
-### 5.4 mailproof email approval: `ignoreCase` on `in`/`notIn` (BUILT, ruling #74; the mailproof bundle below is mailproof's, names indicative)
+### 5.4 mailproof email approval: `ignoreCase` on `in`/`notIn` (BUILT, released in 0.34.0, ruling #74; the mailproof bundle below is mailproof's, names indicative)
 
 Requirements captured from mailproof, a peer project. The `ignoreCase` field below is built (ruling #74); the fact bundle and the flow are mailproof's and stay indicative until their build.
 

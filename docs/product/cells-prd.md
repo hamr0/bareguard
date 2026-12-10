@@ -222,7 +222,7 @@ diff of one changed cell 161 (two tables); worst adversarial (10 columns x 50,00
 100,000 entries are red `claim-too-large`.
 
 
-## 11. Check helpers for callers (RULED #82, 2026-11-13; amended 2026-11-13 with fwdloop and bareloop before the build; BUILT, unreleased, no version picked)
+## 11. Check helpers for callers (RULED #82, 2026-11-13; amended 2026-11-13 with fwdloop and bareloop before the build; released in 0.36.0)
 
 Ruling #82 (rubric-prd.md §12), hamr: every rubric check lives in bareguard and callers (fwdloop, bareloop) import it; a whole-input read or a guess stays the caller's; bareguard is bound to receive a specific thing to judge. Settled with fwdloop and bareloop. Source of the need: fwdloop's `src/sheetchecks.js`, `sheetrun.js`, `sheetoffer.js`, `sheetclaims.js` and `src/citedwords.js` (`numbersSaid`) each re-implement a piece of what follows; they were read for shape only, no data copied. All of it is deterministic, no LLM, and nothing is inferred (a literal, a column or a claim shape is said or it is a problem). `checkStep`'s contract does NOT change. Every new function is an export with JSDoc `@when`, so `primitives.json` gains entries (the adoption check is the generator: `git diff primitives.json` shows only additions); the new exports and the additive vocabulary / fault fields are SemVer surface once released (rubric-prd.md §9, "Planned"). Placement of the code (a new `src/primitives/` module next to `rubric-cells.js`, re-exported from `src/index.js`) is the build's call.
 
@@ -386,7 +386,7 @@ Test plan: two mismatched tables of three given, one a table no check of the che
 
 Verified by a run before the build: `tableSha` is `null` for a duplicate, two-empty and zero-column header and valid for one empty-string header (11.2); `normalizeForQuote` does not NFC-normalize (it strips `**` / `__` and collapses whitespace), which 11.6 rule 9 states. Everything else in §11 is verified by the build's tests (see rubric-prd.md §12 #82 for the test list).
 
-## 12. Decimal style per column (RULED #89, 2026-12-06; unreleased, no version picked)
+## 12. Decimal style per column (RULED #89, 2026-12-06; released in 0.43.0)
 
 Ruling #89 (rubric-prd.md §12), hamr; shape confirmed by bareloop and fwdloop, who both asked for it. A European-style sheet (`Amount` = `1.250,00`, `12,50`, `640,00`, `3,20`) makes every number op red `unreadable-cell`, because the reader (`readCellNumber`) takes dot style only. The signed spec states the style; bareguard never detects it, never guesses from the cells, and never reads a column both ways.
 
