@@ -303,3 +303,31 @@ test("the worked decimals example runs green through checkStep and a wrong claim
   const r = await checkStep(rubric, "cp", { answer: { value: 13629 } }, { tables });
   assert.equal(r.verdict, "red");
 });
+
+// One list of number-reading ops (the `num` flag in the OPS table of rubric-cells.js): a `decimals` entry is accepted for a column exactly
+// when the op reads that column as a number. Catches an op that reads dot-style while `decimals` is refused, and an entry that is never applied.
+test("every worked example: a column is accepted in `decimals` if and only if the op reads it as a number", async () => {
+  const EX = rubricVocabulary.cells.exampleTables;
+  let accepted = 0;
+  for (const rule of ["cells", "table"]) {
+    for (const [op, d] of Object.entries(rubricVocabulary.rules[rule].ops)) {
+      const check = d.example.check;
+      const t = EX[check.table];
+      const dateCols = new Set((check.dateFormats ?? []).map((e) => e.column));
+      for (let j = 0; j < t.header.length; j++) {
+        const col = t.header[j];
+        if (dateCols.has(col)) continue; // read as a date, never as a number
+        // the column in "," style: a dot-style number read makes every cell unreadable
+        const t2 = { header: t.header, rows: t.rows.map((r) => ({ rowNumber: r.rowNumber, cells: r.cells.map((c, k) => (k === j ? "1.250,50" : c)) })) };
+        const specOf = (ck) => ({ schema: 1, goal: "g", inputs: [{ name: check.table, sha256: tableSha(t2) }], checkpoints: { cp: { gating: true, checks: [ck] } } });
+        let takesEntry = true;
+        try { createRubric(specOf({ ...check, decimals: [{ column: col, decimal: "," }] })); } catch { takesEntry = false; }
+        const r = await checkStep(createRubric(specOf(check)), "cp", d.example.output ?? { answer: { value: "x" } }, { tables: { ...EX, [check.table]: t2 } });
+        const reads = /"kind":"(unreadable-cell|lookup-unreadable|not-number)"/.test(JSON.stringify(r));
+        assert.equal(takesEntry, reads, `${rule}.${op} column ${col}: decimals entry accepted=${takesEntry}, column read as a number=${reads}`);
+        if (takesEntry) accepted++;
+      }
+    }
+  }
+  assert.ok(accepted >= 10, "the sweep must reach number-reading ops, or the equality above proves nothing");
+});
