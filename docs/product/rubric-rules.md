@@ -249,6 +249,7 @@ Red from the claim: `claim-missing`, `claim-malformed`, `claim-unreadable`, `cla
 |---|---|---|
 | `count` | non-blank cells of a column (`{ value }`) | `value-mismatch` |
 | `countEmpty` | blank cells of a column (`{ value }`) | `value-mismatch` |
+| `rowCount` | every row handed over, blank cells and empty rows included, no column (`{ value }`) | `value-mismatch` |
 | `countIf` | rows matching `where` (`{ value }`) | `value-mismatch` |
 | `sum` | sum of a column, blanks skipped (`{ value }`) | `value-mismatch` |
 | `sumIf` | sum over rows matching `where` (`{ value }`) | `value-mismatch` |
@@ -281,6 +282,7 @@ Fields: `table`, `op`, plus the op's fields. Example: `{ id: "ids-unique", rule:
 | `noEmpty` | no blank cell in a column | `empty-cells` |
 | `noDuplicates` | no value twice in a column (blanks ignored) | `duplicate-values` |
 | `rowCount` | exactly `n` rows | `row-count` |
+| `noEmptyRows` | no row with every cell blank; one table per input, so split a multi-table file before handing it over | `empty-rows` |
 | `rowMath` | on every matching row, `result` = `a` `fn` `b` (add, sub, mul, div, pct) | `row-math-mismatch` |
 
 ### `diff`: before table vs after table

@@ -428,9 +428,9 @@ ceiling. (bareguard-prd.md:344-350)
 The library no longer offers a "trust shortcut" via allowlist — that was the
 foot-gun. (bareguard-prd.md:352-358)
 
-### 9.3 Closed defaults: unset means ask (ruling #86; BUILT)
+### 9.3 Closed defaults: unset means ask (ruling #86; BUILT, released in 0.40.0)
 
-**RULED (hamr, 2026-12-01; picks the same day changed the first draft from "deny" to "ask").** Built in one breaking release (the version number is not picked and is not written here). Every "Today" fact below was probed on a fresh `new Gate({audit:{path:null}})` before the change.
+**RULED (hamr, 2026-12-01; picks the same day changed the first draft from "deny" to "ask").** Built in one breaking release, shipped in 0.40.0. Every "Today" fact below was probed on a fresh `new Gate({audit:{path:null}})` before the change.
 
 **The rule.** "Nothing inferred: say it or don't" now holds for every key that decides *what may run or be reached*. Unset, with no explicit opener, is an **ask** with a rule named `<config.key>.unset`. With no `humanChannel` wired an ask already becomes a deny (the existing "no humanChannel" path: `deny`, severity `halt`, same rule, reason suffixed `(no humanChannel registered)`), so a gate without a channel behaves as "unset = deny". A human `{decision:"allow"}` lets that ONE action through, recorded exactly like every other ask (`approval` audit line, final decision `allow` with rule `humanChannel.allow`); the next unset action asks again. Opening an area is a choice someone typed.
 

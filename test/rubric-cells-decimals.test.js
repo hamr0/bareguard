@@ -202,6 +202,8 @@ test("createRubric: decimals is not a recognised field on an op that never reads
     cells("earliest", { column: "Amount", dateFormats: [{ column: "Amount", format: "YYYY-MM-DD" }] }),
     { id: "x", rule: "table", table: "t", op: "noEmpty", column: "Amount" },
     { id: "x", rule: "table", table: "t", op: "rowCount", n: 5 },
+    { id: "x", rule: "table", table: "t", op: "noEmptyRows" },
+    cells("rowCount", {}),
   ]) bad({ ...c, decimals: COMMA }, /decimals is not a recognised field/);
   bad({ id: "x", rule: "diff", before: "t", after: "t2", keyColumn: "Customer", op: "untouchedIdentical", decimals: COMMA }, /decimals is not a recognised field/, { t: SHEET });
 });
@@ -300,4 +302,77 @@ test("the worked decimals example runs green through checkStep and a wrong claim
   assert.equal(g.verdict, "green", JSON.stringify(g.gaps));
   const r = await checkStep(rubric, "cp", { answer: { value: 13629 } }, { tables });
   assert.equal(r.verdict, "red");
+});
+
+// Decimals accepted iff the column is read as a number. For EVERY op of the cells, table and diff rules (taken from `rubricVocabulary`,
+// requires/allows per op), build checks on one table where each role has its own column (value, where, key, group, a, b, result, date),
+// so no column does two jobs. Per op: a check with only the required fields, one per single optional field, and one with all of them
+// (that is where rows gets keyColumn + valueKind number; band without asOf is the required-only form; band with asOf is the date form).
+// For each built check and each column it names, put "1.250,50" in that column and assert: createRubric accepts a `decimals` entry for
+// that column exactly when the run reports a cell unreadable as a number. Date columns (named in dateFormats) are skipped: read as a date.
+// A form createRubric refuses is skipped (e.g. two options that cannot be combined); the last form adds optional fields in order, keeping each that still builds; each op must still build at least one form.
+// The only per-op exceptions are `outputOf` (rows with keyColumn claims keys) and `DATE_OP_FILL` (ops that require dateFormats). Nothing here knows the OPS table of rubric-cells.js.
+const HEADER = ["Val", "Where", "Key", "Group", "A", "B", "Res", "Date"];
+const DATA = [["600", "10", "1", "g1", "6", "2", "8", "2026-10-01"], ["300", "20", "2", "g2", "3", "1", "4", "2026-10-20"], ["50", "30", "3", "g1", "5", "5", "10", "2026-10-31"]];
+const FILL = { // one value per field name; a field not here is left out when optional, and fails the test when required
+  column: "Val", keyColumn: "Key", groupColumn: "Group", a: "A", b: "B", result: "Res", fn: "add", n: 1, needle: "300", keyValue: "1", valueKind: "number",
+  where: [{ column: "Where", cmp: "gt", value: 1 }], bands: [{ name: "small", lt: 100 }, { name: "big", gte: 100 }], asOf: "2026-12-01",
+  dateFormats: [{ column: "Date", format: "YYYY-MM-DD" }], columns: ["Val"], cell: { column: "Date", row: 2 }, from: { column: "Date", row: 2 }, to: { column: "Date", row: 3 }, exceptKeys: ["1"],
+};
+// An op that requires dateFormats reads `column` as a date: it gets the Date column, and no single `cell` (daysSince refuses `where` next to one).
+const DATE_OP_FILL = { column: "Date", cell: undefined };
+const SKIP_OPT = new Set(["range"]); // range only narrows the rows, not which cells are read as numbers
+const namedColumns = (c) => [c.column, c.keyColumn, c.groupColumn, c.a, c.b, c.result, ...(c.columns ?? []), ...(c.where ?? []).map((w) => w.column)].filter((x) => typeof x === "string");
+
+// The one op whose claim shape changes with a form: cells.rows with a keyColumn claims the keys, not the row numbers. Any other form uses the op's example output.
+const outputOf = (check, d) => (check.op === "rows" && check.keyColumn !== undefined ? { answer: { keys: [1, 2] } } : d.example.output ?? { answer: { value: "x" } });
+const builds = (check, names) => { try { createRubric({ schema: 1, goal: "g", inputs: names.map((n) => ({ name: n, sha256: tableSha(mk(HEADER, DATA)) })), checkpoints: { cp: { gating: true, checks: [check] } } }); return true; } catch { return false; } };
+const tablesOf = (check) => (check.rule === "diff" ? [check.before, check.after] : [check.table]);
+
+/** The checks to build for one op: required only, required + each single optional field, and required + every optional field that still builds, added in order. */
+function formsOf(rule, op, d) {
+  const base = rule === "diff" ? { before: "t", after: "t2", keyColumn: "Key" } : { table: "t" };
+  const fill = { ...FILL, ...(d.requires.includes("dateFormats") ? DATE_OP_FILL : {}) };
+  const withFields = (names) => Object.fromEntries(names.filter((f) => fill[f] !== undefined).map((f) => [f, fill[f]]));
+  const missing = d.requires.filter((f) => fill[f] === undefined);
+  assert.deepEqual(missing, [], `${rule}.${op}: required fields with no value in FILL`);
+  const opt = d.allows.filter((f) => !SKIP_OPT.has(f) && f !== "decimals" && fill[f] !== undefined);
+  const mk1 = (names) => ({ id: "x", rule, ...(rule === "cells" ? { claim: "answer" } : {}), ...base, op, ...withFields(names) });
+  const all = [...d.requires];
+  for (const f of opt) if (builds(mk1([...all, f]), tablesOf(mk1([])))) all.push(f);
+  return [mk1(d.requires), ...opt.map((f) => mk1([...d.requires, f])), mk1(all)];
+}
+
+test("every op of cells, table and diff: a column is accepted in `decimals` if and only if the op reads it as a number", async () => {
+  let pairs = 0;
+  for (const rule of ["cells", "table", "diff"]) {
+    for (const [op, d] of Object.entries(rubricVocabulary.rules[rule].ops)) {
+      let opBuilt = 0, opAccepted = 0, opPairs = 0;
+      for (const check of formsOf(rule, op, d)) {
+        const dateCols = new Set((check.dateFormats ?? []).map((e) => e.column));
+        const names = tablesOf(check);
+        if (builds(check, names)) opBuilt++;
+        for (const col of new Set(namedColumns(check))) {
+          if (dateCols.has(col)) continue;
+          const j = HEADER.indexOf(col);
+          const tables = {}; // the column in "," style in every table the check reads: a dot-style number read makes every cell unreadable
+          for (const n of names) tables[n] = mk(HEADER, DATA.map((r) => r.map((c, k) => (k === j ? "1.250,50" : c))));
+          const specOf = (ck) => ({ schema: 1, goal: "g", inputs: names.map((n) => ({ name: n, sha256: tableSha(tables[n]) })), checkpoints: { cp: { gating: true, checks: [ck] } } });
+          let rubric;
+          try { rubric = createRubric(specOf(check)); } catch { continue; } // this form cannot be built: skipped
+          let takesEntry = true;
+          try { createRubric(specOf({ ...check, decimals: [{ column: col, decimal: "," }] })); } catch { takesEntry = false; }
+          const r = await checkStep(rubric, "cp", outputOf(check, d), { tables });
+          const reads = /"kind":"(unreadable-cell|lookup-unreadable|not-number)"/.test(JSON.stringify(r));
+          assert.equal(takesEntry, reads, `${rule}.${op} ${JSON.stringify(check)} column ${col}: decimals entry accepted=${takesEntry}, column read as a number=${reads}`);
+          opPairs++;
+          if (takesEntry) opAccepted++;
+        }
+      }
+      assert.ok(opBuilt > 0, `${rule}.${op}: no form of this op could be built, so nothing was proven`);
+      if (d.allows.includes("decimals")) assert.ok(opAccepted > 0, `${rule}.${op} allows decimals, but no column of any built check takes an entry`);
+      pairs += opPairs;
+    }
+  }
+  assert.ok(pairs > 40, "the sweep must reach many (check, column) pairs, or the equality above proves nothing");
 });

@@ -145,54 +145,60 @@ class Big extends Error { // over a size cap: red
 // `claim` = the claim keys it reads and their shape, `float` = float tolerance applies, `needs` = how date formats are used.
 
 const R = "range";
-/** @type {Record<string, Record<string, {req: string[], opt: string[], claim?: string, float?: boolean, summary: string}>>} */
+// `num` (RULED #89) = the one place that says which columns an op reads as NUMBERS: a function of the check returning those column names.
+// An op with `num`, or with a `where` (which may hold a number condition), accepts `decimals`; numberColumns() reads the same `num`.
+const numCol = (c) => [c.column];
+const numColIfNumber = (c) => (c.valueKind === "number" ? [c.column] : []);
+const numRowMath = (c) => (typeof c.b === "string" ? [c.a, c.b, c.result] : [c.a, c.result]);
+/** @type {Record<string, Record<string, {req: string[], opt: string[], claim?: string, float?: boolean, num?: (c: any) => string[], summary: string}>>} */
 const OPS = {
   cells: {
     count: { req: ["column"], opt: [R], summary: "non-blank cells of column" },
     countEmpty: { req: ["column"], opt: [R], summary: "blank cells of column" },
     countIf: { req: ["where"], opt: [R], summary: "rows matching where" },
-    sum: { req: ["column"], opt: [R, "tolerance"], float: true, summary: "sum of column (blanks skipped)" },
-    sumIf: { req: ["column", "where"], opt: [R, "tolerance"], float: true, summary: "sum of column over rows matching where" },
-    average: { req: ["column"], opt: [R, "tolerance"], float: true, summary: "mean of column (blanks skipped; none = red no-values)" },
-    averageIf: { req: ["column", "where"], opt: [R, "tolerance"], float: true, summary: "mean of column over rows matching where" },
-    median: { req: ["column"], opt: [R, "where", "tolerance"], float: true, summary: "median of column (even count: mean of the middle two)" },
-    min: { req: ["column"], opt: [R, "where", "tolerance"], float: true, summary: "smallest number of column" },
-    max: { req: ["column"], opt: [R, "where", "tolerance"], float: true, summary: "largest number of column" },
-    found: { req: ["column", "needle"], opt: [R, "valueKind"], summary: "needle is (or is not) a cell of column; valueKind text (exact) or number" },
-    lookup: { req: ["column", "keyColumn", "keyValue", "valueKind"], opt: [R, "dateFormats", "tolerance"], float: true, summary: "the cell of column on the one row whose keyColumn equals keyValue (0 or 2+ matches = red)" },
-    rows: { req: ["where"], opt: [R, "keyColumn", "valueKind"], summary: "the claimed row numbers EQUAL the matching rows: none missing, none extra" },
-    topN: { req: ["column", "n"], opt: [R, "where", "order", "ties", "tolerance"], float: true, summary: "the n largest (order desc) or smallest (asc); ties any (default) or all" },
-    uniqueCount: { req: ["column"], opt: [R, "valueKind"], summary: "distinct non-blank values of column" },
+    sum: { req: ["column"], opt: [R, "tolerance"], float: true, num: numCol, summary: "sum of column (blanks skipped)" },
+    sumIf: { req: ["column", "where"], opt: [R, "tolerance"], float: true, num: numCol, summary: "sum of column over rows matching where" },
+    average: { req: ["column"], opt: [R, "tolerance"], float: true, num: numCol, summary: "mean of column (blanks skipped; none = red no-values)" },
+    averageIf: { req: ["column", "where"], opt: [R, "tolerance"], float: true, num: numCol, summary: "mean of column over rows matching where" },
+    median: { req: ["column"], opt: [R, "where", "tolerance"], float: true, num: numCol, summary: "median of column (even count: mean of the middle two)" },
+    min: { req: ["column"], opt: [R, "where", "tolerance"], float: true, num: numCol, summary: "smallest number of column" },
+    max: { req: ["column"], opt: [R, "where", "tolerance"], float: true, num: numCol, summary: "largest number of column" },
+    found: { req: ["column", "needle"], opt: [R, "valueKind"], num: numColIfNumber, summary: "needle is (or is not) a cell of column; valueKind text (exact) or number" },
+    lookup: { req: ["column", "keyColumn", "keyValue", "valueKind"], opt: [R, "dateFormats", "tolerance"], float: true, num: numColIfNumber, summary: "the cell of column on the one row whose keyColumn equals keyValue (0 or 2+ matches = red)" },
+    rows: { req: ["where"], opt: [R, "keyColumn", "valueKind"], num: (c) => (c.valueKind === "number" && c.keyColumn !== undefined ? [c.keyColumn] : []), summary: "the claimed row numbers EQUAL the matching rows: none missing, none extra" },
+    topN: { req: ["column", "n"], opt: [R, "where", "order", "ties", "tolerance"], float: true, num: numCol, summary: "the n largest (order desc) or smallest (asc); ties any (default) or all" },
+    uniqueCount: { req: ["column"], opt: [R, "valueKind"], num: numColIfNumber, summary: "distinct non-blank values of column" },
     duplicates: { req: ["column"], opt: [R], summary: "values (and the rows) that occur more than once in column; a value claimed twice is red" },
-    groupTotals: { req: ["column", "groupColumn"], opt: [R, "where", "tolerance"], float: true, summary: "sum of column per distinct groupColumn value" },
-    percentOfTotal: { req: ["column", "where"], opt: [R, "tolerance"], float: true, summary: "sum over rows matching where as a percent of the column's total" },
-    band: { req: ["column", "bands"], opt: [R, "where", "asOf", "dateFormats", "allowEmpty"], summary: "each row's number (or, with asOf, its days since the date column) falls in one signed band" },
+    groupTotals: { req: ["column", "groupColumn"], opt: [R, "where", "tolerance"], float: true, num: numCol, summary: "sum of column per distinct groupColumn value" },
+    percentOfTotal: { req: ["column", "where"], opt: [R, "tolerance"], float: true, num: numCol, summary: "sum over rows matching where as a percent of the column's total" },
+    band: { req: ["column", "bands"], opt: [R, "where", "asOf", "dateFormats", "allowEmpty"], num: (c) => (c.asOf === undefined ? [c.column] : []), summary: "each row's number (or, with asOf, its days since the date column) falls in one signed band" },
     daysBetween: { req: ["from", "to", "dateFormats"], opt: [], summary: "whole days from the date cell `from` to the date cell `to` (signed)" },
     daysSince: { req: ["asOf", "dateFormats"], opt: ["cell", "column", R, "where", "allowEmpty"], summary: "whole days from a date to the signed asOf date (asOf minus the date)" },
     earliest: { req: ["column", "dateFormats"], opt: [R], summary: "the earliest date of column" },
     latest: { req: ["column", "dateFormats"], opt: [R], summary: "the latest date of column" },
+    rowCount: { req: [], opt: [R], summary: "every row handed over (blank cells and empty rows included)" },
   },
   table: {
-    allNumbers: { req: ["column"], opt: [R, "allowEmpty"], summary: "every cell of column reads as a number (a blank is a violation unless allowEmpty)" },
+    allNumbers: { req: ["column"], opt: [R, "allowEmpty"], num: numCol, summary: "every cell of column reads as a number (a blank is a violation unless allowEmpty)" },
     allDates: { req: ["column", "dateFormats"], opt: [R, "allowEmpty"], summary: "every cell of column reads as a date in the signed format" },
     noEmpty: { req: ["column"], opt: [R], summary: "no blank cell in column" },
     noDuplicates: { req: ["column"], opt: [R], summary: "no value occurs twice in column (blanks ignored)" },
     rowCount: { req: ["n"], opt: [R], summary: "exactly n rows" },
-    rowMath: { req: ["fn", "a", "b", "result"], opt: [R, "where", "tolerance", "allowEmpty"], float: true, summary: "on every (matching) row, result = a fn b; b is a column name or { const: number }" },
+    rowMath: { req: ["fn", "a", "b", "result"], opt: [R, "where", "tolerance", "allowEmpty"], float: true, num: numRowMath, summary: "on every (matching) row, result = a fn b; b is a column name or { const: number }" },
+    noEmptyRows: { req: [], opt: [R], summary: "no row with every cell blank" },
   },
   diff: {
     onlyColumnsChanged: { req: ["columns"], opt: [], summary: "between before and after (rows aligned by keyColumn) only the listed columns differ; a removed column is always red; compares aligned keys only and does NOT notice added or deleted rows (pair it with rowsAdded / rowsDeleted)" },
     untouchedIdentical: { req: [], opt: ["exceptKeys"], summary: "every aligned row is byte-identical in every column, except rows whose key is in exceptKeys; a column added or removed is red; compares aligned keys only and does NOT notice added or deleted rows (pair it with rowsAdded / rowsDeleted)" },
     rowsAdded: { req: ["n"], opt: [], summary: "exactly n keys are in after and not in before" },
     rowsDeleted: { req: ["n"], opt: [], summary: "exactly n keys are in before and not in after" },
-    newColumnRule: { req: ["fn", "a", "b", "result"], opt: ["where", "tolerance", "allowEmpty"], float: true, summary: "the after table's result column is new or changed and obeys the row-math rule on every (matching) row" },
+    newColumnRule: { req: ["fn", "a", "b", "result"], opt: ["where", "tolerance", "allowEmpty"], float: true, num: numRowMath, summary: "the after table's result column is new or changed and obeys the row-math rule on every (matching) row" },
   },
 };
 // every op that takes a `where` may use a date condition, which needs the column's signed format
 for (const ops of Object.values(OPS)) for (const d of Object.values(ops)) if ([...d.req, ...d.opt].includes("where") && ![...d.req, ...d.opt].includes("dateFormats")) d.opt.push("dateFormats");
-// RULED #89: every op that can read a number column takes `decimals` (the ops with a `where` may have a number condition; these six read one directly)
-const NUMBER_OPS = new Set(["sum", "average", "found", "lookup", "uniqueCount", "allNumbers"]);
-for (const ops of Object.values(OPS)) for (const [name, d] of Object.entries(ops)) if ([...d.req, ...d.opt].includes("where") || NUMBER_OPS.has(name)) d.opt.push("decimals");
+// RULED #89: every op that can read a number column takes `decimals`: one with a `where` (may hold a number condition) or with `num`
+for (const ops of Object.values(OPS)) for (const d of Object.values(ops)) if ([...d.req, ...d.opt].includes("where") || d.num !== undefined) d.opt.push("decimals");
 const COMMON = { cells: ["table", "claim", "op"], table: ["table", "op"], diff: ["before", "after", "keyColumn", "op"] };
 const CMP_NUM = ["gt", "gte", "lt", "lte", "eq", "between"];
 const CMP_DATE = ["before", "after", "dateBetween", "dateOn"];
@@ -233,7 +239,7 @@ const T = {
 const one = (t) => ({ forms: [{ props: [["value", t]] }] });
 /** @type {Record<string, {forms: {props: any[][], with?: string, when?: string}[], join?: string, suffix?: string, merge?: boolean}>} */
 const CLAIM_SPEC = {
-  count: one(T.int), countEmpty: one(T.int), countIf: one(T.int), uniqueCount: one(T.int), daysBetween: one(T.int),
+  count: one(T.int), rowCount: one(T.int), countEmpty: one(T.int), countIf: one(T.int), uniqueCount: one(T.int), daysBetween: one(T.int),
   sum: one(T.num), sumIf: one(T.num), average: one(T.num), averageIf: one(T.num), median: one(T.num), min: one(T.num), max: one(T.num), percentOfTotal: one(T.num),
   found: one(T.bool),
   lookup: one(T.lookupValue),
@@ -357,6 +363,7 @@ const EXAMPLES = {
     daysSince: { check: { column: "Due", asOf: "2026-10-31", dateFormats: ISO_DUE }, claim: { days: { 2: 30, 3: 11, 4: 0 } } },
     earliest: { check: { column: "Due", dateFormats: ISO_DUE }, claim: { value: "2026-10-01" } },
     latest: { check: { column: "Due", dateFormats: ISO_DUE }, claim: { value: "2026-10-31" } },
+    rowCount: { check: {}, claim: { value: 3 } },
   },
   table: {
     allNumbers: { check: { column: "Amount" } },
@@ -365,6 +372,7 @@ const EXAMPLES = {
     noDuplicates: { check: { column: "Id" } },
     rowCount: { check: { n: 3 } },
     rowMath: { check: { ...TAX_ROW, allowEmpty: true } },
+    noEmptyRows: { check: {} },
   },
   diff: {
     onlyColumnsChanged: { check: { columns: ["Tax", "Total"] } },
@@ -483,19 +491,10 @@ function checkDecimals(v, path) {
 /** The signed decimal style of a column ("." when the check signs none). Reads a validated check. */
 const decOf = (c, column) => (Array.isArray(c.decimals) ? c.decimals.find((e) => e.column === column)?.decimal : undefined);
 /** The columns a check reads as NUMBERS (RULED #89, cells-prd §12.3): the one place that says where a `decimals` entry applies. */
-function numberColumns(c) {
+function numberColumns(rule, c) {
   const used = new Set();
   if (Array.isArray(c.where)) for (const w of c.where) if (CMP_NUM.includes(w.cmp)) used.add(w.column);
-  const op = c.op;
-  if (["sum", "sumIf", "average", "averageIf", "median", "min", "max", "topN", "groupTotals", "percentOfTotal", "allNumbers"].includes(op)) used.add(c.column);
-  if ((op === "found" || op === "lookup" || op === "uniqueCount") && c.valueKind === "number") used.add(c.column);
-  if (op === "band" && c.asOf === undefined) used.add(c.column);
-  if (op === "rows" && c.valueKind === "number" && c.keyColumn !== undefined) used.add(c.keyColumn);
-  if (op === "rowMath" || op === "newColumnRule") {
-    used.add(c.a);
-    if (typeof c.b === "string") used.add(c.b);
-    used.add(c.result);
-  }
+  for (const col of OPS[rule][c.op].num?.(c) ?? []) used.add(col);
   return used;
 }
 function checkBands(v, path) {
@@ -624,7 +623,7 @@ export function validateSigned(rule, c) {
   for (const col of have) if (!used.has(col)) throw new Invalid("dateFormats", `has an entry for column ${JSON.stringify(col.length > 60 ? `${col.slice(0, 60)}...` : col)}, which the check does not read as a date`);
   // RULED #89: every decimals entry must name a column the check reads as a number, and a column is read one way (never also a date column)
   if (c.decimals !== undefined) {
-    const nums = numberColumns(c);
+    const nums = numberColumns(rule, c);
     for (const e of c.decimals) {
       const shown = JSON.stringify(e.column.length > 60 ? `${e.column.slice(0, 60)}...` : e.column);
       if (!nums.has(e.column)) throw new Invalid("decimals", `has an entry for column ${shown}, which the check does not read as a number`);
@@ -921,6 +920,9 @@ function runCells(plan, env, ctx) {
       compareScalar(ctx, scalar(claim), a, 0, false);
       return;
     }
+    case "rowCount":
+      compareScalar(ctx, scalar(claimOf(["value"])), rows.length, 0, false);
+      return;
     case "countIf": {
       const conds = compileConds(t, plan);
       const claim = claimOf(["value"]);
@@ -1373,6 +1375,11 @@ function runTable(plan, env, ctx) {
     return;
   }
   if (op === "rowMath") return rowMath(ctx, t, plan, rows);
+  if (op === "noEmptyRows") {
+    const e = rows.filter((r) => r.cells.every(isBlank)).map((r) => r.rowNumber);
+    if (e.length) gap(ctx, "empty-rows", e);
+    return;
+  }
   const i = colIdx(t, plan.column);
   const allow = plan.allowEmpty === true;
   if (op === "noEmpty") {

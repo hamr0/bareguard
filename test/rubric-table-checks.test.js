@@ -22,7 +22,9 @@ const tableCheck = (extra = {}) => ({ id: "n", rule: "table", table: "t", op: "n
 test("golden: checkStep over every cells / table / diff example (plain, tampered, missing, ragged) equals the pre-#82 results, fault.inputs aside", async () => {
   const golden = JSON.parse(fs.readFileSync(new URL("./fixtures/cells-golden.json", import.meta.url), "utf8"));
   const now = await computeGolden(api);
-  assert.deepEqual(Object.keys(now), Object.keys(golden));
+  // ops added after #82 (cells rowCount, table noEmptyRows: ruling #92) have no pre-#82 result; they are pinned by the next test
+  const oldKeys = Object.keys(now).filter((k) => !/^(cells\.rowCount|table\.noEmptyRows)\./.test(k));
+  assert.deepEqual(oldKeys, Object.keys(golden));
   assert.equal(Object.keys(golden).length, 136);
   let mismatchFaults = 0;
   for (const k of Object.keys(golden)) {
@@ -37,6 +39,16 @@ test("golden: checkStep over every cells / table / diff example (plain, tampered
     assert.deepEqual(r, golden[k], k);
   }
   assert.ok(mismatchFaults > 0, "the golden run must contain sha-mismatch faults, or the strip above proves nothing");
+});
+
+test("golden (ruling #92): checkStep over the cells.rowCount and table.noEmptyRows examples equals the saved results, nothing stripped", async () => {
+  // test/fixtures/cells-golden-92.json = computeGolden() restricted to the two post-#82 ops, saved when they were built; a change to their output goes red
+  const golden = JSON.parse(fs.readFileSync(new URL("./fixtures/cells-golden-92.json", import.meta.url), "utf8"));
+  const now = await computeGolden(api);
+  const keys = Object.keys(now).filter((k) => /^(cells\.rowCount|table\.noEmptyRows)\./.test(k));
+  assert.deepEqual(keys, Object.keys(golden));
+  assert.equal(keys.length, 8);
+  for (const k of keys) assert.deepEqual(clone(now[k]), golden[k], k);
 });
 
 // ---- 11.3 runTableChecks ---------------------------------------------------------------------------------------------

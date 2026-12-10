@@ -189,6 +189,26 @@ test("createRubric refuses: tolerance (negative, non-number, on an exact op), al
   assert.doesNotThrow(() => rubricOf([band([{ name: "only", gte: 5, lte: 5 }])]), "a single-value band is fine");
 });
 
+test("createRubric refuses (ruling #92): cells rowCount takes no n, column, where, tolerance, allowEmpty; table rowCount no claim", () => {
+  const cellsRc = { id: "x", rule: "cells", table: "t", claim: "c", op: "rowCount" };
+  bad({ ...cellsRc, n: 3 }, /n is not a recognised field/);
+  bad({ ...cellsRc, column: "A" }, /column is not a recognised field/);
+  bad({ ...cellsRc, where: { column: "A", equals: "a" } }, /where is not a recognised field/);
+  bad({ ...cellsRc, tolerance: 1 }, /tolerance is not a recognised field/);
+  bad({ ...cellsRc, allowEmpty: true }, /allowEmpty is not a recognised field/);
+  bad({ id: "x", rule: "table", table: "t", op: "rowCount", n: 3, claim: "c" }, /claim is not a recognised field/);
+  assert.doesNotThrow(() => rubricOf([cellsRc]));
+  assert.doesNotThrow(() => rubricOf([{ id: "x", rule: "table", table: "t", op: "rowCount", n: 3 }]));
+});
+
+test("createRubric refuses (ruling #92): table noEmptyRows takes no column, claim, n", () => {
+  const ne = { id: "x", rule: "table", table: "t", op: "noEmptyRows" };
+  bad({ ...ne, column: "A" }, /column is not a recognised field/);
+  bad({ ...ne, claim: "c" }, /claim is not a recognised field/);
+  bad({ ...ne, n: 1 }, /n is not a recognised field/);
+  assert.doesNotThrow(() => rubricOf([ne]));
+});
+
 test("createRubric refuses: row math operands and the diff lists", () => {
   const rm = (extra) => ({ id: "x", rule: "table", table: "t", op: "rowMath", fn: "add", a: "A", b: "B", result: "R", ...extra });
   assert.doesNotThrow(() => rubricOf([rm({}), { ...rm({ b: { const: 0.1 } }), id: "y" }]));
@@ -256,8 +276,8 @@ for (const rule of ["cells", "table", "diff"]) {
 
 test("vocabulary: cells, table and diff list their ops with requires, allows and (cells) the claim shape; description is generated", () => {
   const v = rubricVocabulary.rules;
-  assert.deepEqual(Object.keys(v.cells.ops), ["count", "countEmpty", "countIf", "sum", "sumIf", "average", "averageIf", "median", "min", "max", "found", "lookup", "rows", "topN", "uniqueCount", "duplicates", "groupTotals", "percentOfTotal", "band", "daysBetween", "daysSince", "earliest", "latest"]);
-  assert.deepEqual(Object.keys(v.table.ops), ["allNumbers", "allDates", "noEmpty", "noDuplicates", "rowCount", "rowMath"]);
+  assert.deepEqual(Object.keys(v.cells.ops), ["count", "countEmpty", "countIf", "sum", "sumIf", "average", "averageIf", "median", "min", "max", "found", "lookup", "rows", "topN", "uniqueCount", "duplicates", "groupTotals", "percentOfTotal", "band", "daysBetween", "daysSince", "earliest", "latest", "rowCount"]);
+  assert.deepEqual(Object.keys(v.table.ops), ["allNumbers", "allDates", "noEmpty", "noDuplicates", "rowCount", "rowMath", "noEmptyRows"]);
   assert.deepEqual(Object.keys(v.diff.ops), ["onlyColumnsChanged", "untouchedIdentical", "rowsAdded", "rowsDeleted", "newColumnRule"]);
   for (const [op, d] of Object.entries(v.cells.ops)) assert.equal(typeof d.claim, "string", `cells.${op} describes its claim shape`);
   for (const rule of ["cells", "table", "diff"]) for (const [op, d] of Object.entries(v[rule].ops)) {
@@ -506,7 +526,7 @@ test("vocabulary: every op has a worked example (signed check + claim) and every
       n++;
     }
   }
-  assert.equal(n, 34);
+  assert.equal(n, 36);
 });
 
 test("vocabulary examples are mutation-sensitive: a wrong claim on each cells example is red, not green", async () => {

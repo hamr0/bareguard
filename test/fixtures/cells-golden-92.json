@@ -1,0 +1,232 @@
+{
+ "cells.rowCount.plain": {
+  "verdict": "green",
+  "checkpoint": "cp",
+  "rubricSha": "fd725af317de47f6d79a27e918c2494f033f68f81ab39e838daaef84cd4d3d1b",
+  "outputSha": null,
+  "gaps": [],
+  "fault": null,
+  "full": {
+   "gaps": [],
+   "faults": [],
+   "evidence": [],
+   "matched": [],
+   "expected": [
+    {
+     "check": "ex-rowCount",
+     "value": 3
+    }
+   ]
+  },
+  "baselines": {},
+  "callerItems": {}
+ },
+ "cells.rowCount.tamperedCell": {
+  "verdict": "stopped",
+  "checkpoint": "cp",
+  "rubricSha": "fd725af317de47f6d79a27e918c2494f033f68f81ab39e838daaef84cd4d3d1b",
+  "outputSha": null,
+  "gaps": [],
+  "fault": {
+   "key": "cp:ex-rowCount",
+   "checkpoint": "cp",
+   "id": "ex-rowCount",
+   "kind": "missing-measurement",
+   "detail": "table t does not match its signed sha256",
+   "inputs": [
+    "t"
+   ]
+  },
+  "full": {
+   "gaps": [],
+   "faults": [
+    {
+     "key": "cp:ex-rowCount",
+     "checkpoint": "cp",
+     "id": "ex-rowCount",
+     "kind": "missing-measurement",
+     "detail": "table t does not match its signed sha256",
+     "inputs": [
+      "t"
+     ]
+    }
+   ],
+   "evidence": [],
+   "matched": []
+  },
+  "baselines": {},
+  "callerItems": {}
+ },
+ "cells.rowCount.missingTable": {
+  "verdict": "stopped",
+  "checkpoint": "cp",
+  "rubricSha": "fd725af317de47f6d79a27e918c2494f033f68f81ab39e838daaef84cd4d3d1b",
+  "outputSha": null,
+  "gaps": [],
+  "fault": {
+   "key": "cp:ex-rowCount",
+   "checkpoint": "cp",
+   "id": "ex-rowCount",
+   "kind": "table-invalid",
+   "detail": "table t is missing or not an object"
+  },
+  "full": {
+   "gaps": [],
+   "faults": [
+    {
+     "key": "cp:ex-rowCount",
+     "checkpoint": "cp",
+     "id": "ex-rowCount",
+     "kind": "table-invalid",
+     "detail": "table t is missing or not an object"
+    }
+   ],
+   "evidence": [],
+   "matched": []
+  },
+  "baselines": {},
+  "callerItems": {}
+ },
+ "cells.rowCount.raggedTable": {
+  "verdict": "stopped",
+  "checkpoint": "cp",
+  "rubricSha": "fd725af317de47f6d79a27e918c2494f033f68f81ab39e838daaef84cd4d3d1b",
+  "outputSha": null,
+  "gaps": [],
+  "fault": {
+   "key": "cp:ex-rowCount",
+   "checkpoint": "cp",
+   "id": "ex-rowCount",
+   "kind": "table-invalid",
+   "detail": "table t: row 2 is ragged (needs 6 cells)"
+  },
+  "full": {
+   "gaps": [],
+   "faults": [
+    {
+     "key": "cp:ex-rowCount",
+     "checkpoint": "cp",
+     "id": "ex-rowCount",
+     "kind": "table-invalid",
+     "detail": "table t: row 2 is ragged (needs 6 cells)"
+    }
+   ],
+   "evidence": [],
+   "matched": []
+  },
+  "baselines": {},
+  "callerItems": {}
+ },
+ "table.noEmptyRows.plain": {
+  "verdict": "green",
+  "checkpoint": "cp",
+  "rubricSha": "efd2eb34892676ec9242a65737413af48237e086ff9ace456e90caad5ea1c44d",
+  "outputSha": null,
+  "gaps": [],
+  "fault": null,
+  "full": {
+   "gaps": [],
+   "faults": [],
+   "evidence": [],
+   "matched": []
+  },
+  "baselines": {},
+  "callerItems": {}
+ },
+ "table.noEmptyRows.tamperedCell": {
+  "verdict": "stopped",
+  "checkpoint": "cp",
+  "rubricSha": "efd2eb34892676ec9242a65737413af48237e086ff9ace456e90caad5ea1c44d",
+  "outputSha": null,
+  "gaps": [],
+  "fault": {
+   "key": "cp:ex-noEmptyRows",
+   "checkpoint": "cp",
+   "id": "ex-noEmptyRows",
+   "kind": "missing-measurement",
+   "detail": "table t does not match its signed sha256",
+   "inputs": [
+    "t"
+   ]
+  },
+  "full": {
+   "gaps": [],
+   "faults": [
+    {
+     "key": "cp:ex-noEmptyRows",
+     "checkpoint": "cp",
+     "id": "ex-noEmptyRows",
+     "kind": "missing-measurement",
+     "detail": "table t does not match its signed sha256",
+     "inputs": [
+      "t"
+     ]
+    }
+   ],
+   "evidence": [],
+   "matched": []
+  },
+  "baselines": {},
+  "callerItems": {}
+ },
+ "table.noEmptyRows.missingTable": {
+  "verdict": "stopped",
+  "checkpoint": "cp",
+  "rubricSha": "efd2eb34892676ec9242a65737413af48237e086ff9ace456e90caad5ea1c44d",
+  "outputSha": null,
+  "gaps": [],
+  "fault": {
+   "key": "cp:ex-noEmptyRows",
+   "checkpoint": "cp",
+   "id": "ex-noEmptyRows",
+   "kind": "table-invalid",
+   "detail": "table t is missing or not an object"
+  },
+  "full": {
+   "gaps": [],
+   "faults": [
+    {
+     "key": "cp:ex-noEmptyRows",
+     "checkpoint": "cp",
+     "id": "ex-noEmptyRows",
+     "kind": "table-invalid",
+     "detail": "table t is missing or not an object"
+    }
+   ],
+   "evidence": [],
+   "matched": []
+  },
+  "baselines": {},
+  "callerItems": {}
+ },
+ "table.noEmptyRows.raggedTable": {
+  "verdict": "stopped",
+  "checkpoint": "cp",
+  "rubricSha": "efd2eb34892676ec9242a65737413af48237e086ff9ace456e90caad5ea1c44d",
+  "outputSha": null,
+  "gaps": [],
+  "fault": {
+   "key": "cp:ex-noEmptyRows",
+   "checkpoint": "cp",
+   "id": "ex-noEmptyRows",
+   "kind": "table-invalid",
+   "detail": "table t: row 2 is ragged (needs 6 cells)"
+  },
+  "full": {
+   "gaps": [],
+   "faults": [
+    {
+     "key": "cp:ex-noEmptyRows",
+     "checkpoint": "cp",
+     "id": "ex-noEmptyRows",
+     "kind": "table-invalid",
+     "detail": "table t: row 2 is ragged (needs 6 cells)"
+    }
+   ],
+   "evidence": [],
+   "matched": []
+  },
+  "baselines": {},
+  "callerItems": {}
+ }
+}
