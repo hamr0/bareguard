@@ -3,7 +3,7 @@
 All notable changes to bareguard are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
 
-## [Unreleased]
+## [0.44.0] - 2026-12-10
 
 ### Added
 
@@ -16,6 +16,10 @@ None of these changes the npm package's behaviour.
 - **CI: `publish.yml` now refuses to publish unless CI has passed on the commit being published (PR #77).** The workflow needs a completed, successful run of the CI workflow on the exact commit (any event; a rerun that went green counts). Otherwise it fails fast with an `::error::` that lists the CI runs it found. It needs the `actions: read` permission. Why: 0.43.0 was published while CI on main was still running, and that run then failed.
 - **Tests: the grounded-scan linearity test counts character reads instead of timing (PR #76).** `test/rubric-grounded.test.js` can no longer fail on a busy CI runner; it still goes red on a quadratic scan.
 - **Tests: `test/risk-map-profiles.test.js` removes its `bareguard-profile-*` temp folder after the run.** Each run used to leave one in the OS temp dir.
+
+### Docs
+
+- `bareguard.context.md` lists the two new ops; `docs/product/cells-prd.md` §13, `rubric-prd.md` §12 and `rubric-rules.md` carry ruling #92. The `cells` / `table` / `diff` op tables now mark which ops read a number column from one internal flag, so `decimals` acceptance and the number-column list cannot drift (no behaviour change).
 
 ## [0.43.0] - 2026-12-07
 
