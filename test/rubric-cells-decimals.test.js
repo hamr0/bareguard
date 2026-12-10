@@ -306,28 +306,49 @@ test("the worked decimals example runs green through checkStep and a wrong claim
 
 // One list of number-reading ops (the `num` flag in the OPS table of rubric-cells.js): a `decimals` entry is accepted for a column exactly
 // when the op reads that column as a number. Catches an op that reads dot-style while `decimals` is refused, and an entry that is never applied.
-test("every worked example: a column is accepted in `decimals` if and only if the op reads it as a number", async () => {
-  const EX = rubricVocabulary.cells.exampleTables;
+// Covers: the worked example of every op of the cells, table and diff rules (a date column of the example is skipped: read as a date, never as
+// a number), plus VARIANTS, the number forms the examples do not use (found/uniqueCount with valueKind number, rows with a number keyColumn,
+// band without asOf). Together that reaches the `num` flag of all 8 ops that carry one: rows, found, uniqueCount, band, newColumnRule, rowMath,
+// median, topN. Not covered: lookup number, and a date column.
+const EX = rubricVocabulary.cells.exampleTables;
+const food = [{ column: "Cat", cmp: "equals", value: "food" }];
+const VARIANTS = {
+  "found number": cells("found", { claim: "answer", column: "Amount", needle: "300", valueKind: "number" }),
+  "uniqueCount number": cells("uniqueCount", { claim: "answer", column: "Amount", valueKind: "number" }),
+  "rows keyColumn number": cells("rows", { claim: "answer", where: food, keyColumn: "Amount", valueKind: "number" }),
+  "band without asOf": cells("band", { claim: "answer", column: "Amount", bands: [{ name: "small", lt: 100 }, { name: "big", gte: 100 }] }),
+};
+const CLAIMS = { "found number": { value: true }, "uniqueCount number": { value: 3 }, "rows keyColumn number": { keys: [600, 50] }, "band without asOf": { bands: { 2: "big", 3: "big", 4: "small" } } };
+
+/** One check: for every column, `decimals` accepted by createRubric === a "," style cell in that column is read as a number. Returns how many columns accept it. */
+async function sweepColumns(label, check, output) {
+  const names = check.rule === "diff" ? [check.before, check.after] : [check.table];
+  const dateCols = new Set((check.dateFormats ?? []).map((e) => e.column));
   let accepted = 0;
-  for (const rule of ["cells", "table"]) {
-    for (const [op, d] of Object.entries(rubricVocabulary.rules[rule].ops)) {
-      const check = d.example.check;
-      const t = EX[check.table];
-      const dateCols = new Set((check.dateFormats ?? []).map((e) => e.column));
-      for (let j = 0; j < t.header.length; j++) {
-        const col = t.header[j];
-        if (dateCols.has(col)) continue; // read as a date, never as a number
-        // the column in "," style: a dot-style number read makes every cell unreadable
-        const t2 = { header: t.header, rows: t.rows.map((r) => ({ rowNumber: r.rowNumber, cells: r.cells.map((c, k) => (k === j ? "1.250,50" : c)) })) };
-        const specOf = (ck) => ({ schema: 1, goal: "g", inputs: [{ name: check.table, sha256: tableSha(t2) }], checkpoints: { cp: { gating: true, checks: [ck] } } });
-        let takesEntry = true;
-        try { createRubric(specOf({ ...check, decimals: [{ column: col, decimal: "," }] })); } catch { takesEntry = false; }
-        const r = await checkStep(createRubric(specOf(check)), "cp", d.example.output ?? { answer: { value: "x" } }, { tables: { ...EX, [check.table]: t2 } });
-        const reads = /"kind":"(unreadable-cell|lookup-unreadable|not-number)"/.test(JSON.stringify(r));
-        assert.equal(takesEntry, reads, `${rule}.${op} column ${col}: decimals entry accepted=${takesEntry}, column read as a number=${reads}`);
-        if (takesEntry) accepted++;
-      }
-    }
+  for (const [j, col] of EX[names[0]].header.entries()) {
+    if (dateCols.has(col)) continue;
+    // the column in "," style in every table the check reads: a dot-style number read makes every cell unreadable
+    const tables = { ...EX };
+    for (const n of names) tables[n] = { header: EX[n].header, rows: EX[n].rows.map((r) => ({ rowNumber: r.rowNumber, cells: r.cells.map((c, k) => (k === j ? "1.250,50" : c)) })) };
+    const specOf = (ck) => ({ schema: 1, goal: "g", inputs: names.map((n) => ({ name: n, sha256: tableSha(tables[n]) })), checkpoints: { cp: { gating: true, checks: [ck] } } });
+    let takesEntry = true;
+    try { createRubric(specOf({ ...check, decimals: [{ column: col, decimal: "," }] })); } catch { takesEntry = false; }
+    const r = await checkStep(createRubric(specOf(check)), "cp", output ?? { answer: { value: "x" } }, { tables });
+    const reads = /"kind":"(unreadable-cell|lookup-unreadable|not-number)"/.test(JSON.stringify(r));
+    assert.equal(takesEntry, reads, `${label} column ${col}: decimals entry accepted=${takesEntry}, column read as a number=${reads}`);
+    if (takesEntry) accepted++;
+  }
+  return accepted;
+}
+
+test("every worked example: a column is accepted in `decimals` if and only if the op reads it as a number", async () => {
+  let accepted = 0;
+  for (const rule of ["cells", "table", "diff"]) {
+    for (const [op, d] of Object.entries(rubricVocabulary.rules[rule].ops)) accepted += await sweepColumns(`${rule}.${op}`, d.example.check, d.example.output);
   }
   assert.ok(accepted >= 10, "the sweep must reach number-reading ops, or the equality above proves nothing");
+});
+
+test("the number forms the worked examples do not use: a column is accepted in `decimals` if and only if read as a number", async () => {
+  for (const [name, check] of Object.entries(VARIANTS)) assert.ok(await sweepColumns(name, check, { answer: CLAIMS[name] }) > 0, `${name}: no column takes a decimals entry, so the equality proves nothing`);
 });

@@ -1,12 +1,12 @@
 ---
 type: product
-title: "cells — a signed rubric check computed over caller-given table rows (BUILT, unreleased)"
-status: built on feat/cells, unreleased
+title: "cells — a signed rubric check computed over caller-given table rows (released in 0.26.0; §13 unreleased)"
+status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) built, unreleased, no version picked
 ---
 
 # cells — spec
 
-Status: built on feat/cells, unreleased. POC done (2026-10-22), defaults ruled, build details settled in §10. No version picked (hamr's pick).
+Status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) built, unreleased, no version picked (hamr's pick). POC done (2026-10-22), defaults ruled, build details settled in §10.
 Parent spec: [rubric-prd.md](rubric-prd.md) (laws §2, vocabulary §4). Ruling: #67 in rubric-prd.md §12.
 
 ## 0. In one paragraph
