@@ -149,7 +149,7 @@ Three roles:
 | Format | `jsonValid` | The field parses as JSON (like `JSON.parse`). |
 | Numbers | `max`/`min` | A number field is at most, or at least, a bound. |
 | Proof | `cited`, `complete` | Each claim's quote is in the frozen input; every listed item is covered. |
-| Tables | `cells`, `table`, `diff` | Recompute counts, sums and lookups over rows; table shape; before/after changes. |
+| Tables | `cells`, `table`, `diff` | Recompute counts, sums and lookups over rows; signed formula trees; table shape; before/after changes. |
 | Measured by your harness | `notWorse`, `commandExit`, `patternAbsent`, `filesChanged` | Your measurements: score not worse, exit code, no bad pattern, only allowed files. |
 
 Per-rule detail (fields, examples, what turns red): [rubric-rules.md](https://github.com/hamr0/bareguard/blob/main/docs/product/rubric-rules.md). Exact field shapes: `rubricVocabulary`.

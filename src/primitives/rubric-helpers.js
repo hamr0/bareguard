@@ -5,9 +5,10 @@
 
 import { rubricVocabulary, createRubric, snapshotSpec, checkRefusal, clip } from "./rubric.js";
 import { snapshotTable, canonTableSha, CELLS_RULES, COLUMN_FIELDS, SIGNED_LIMITS, claimSchemaOf } from "./rubric-cells.js";
+import { isNonArrayObject } from "./plain-object.js";
+import { walkFormula, AGG_FNS, COMPARE_OPS, MATH_OPS, PERCENT_AS, MAX_ARGS, PHRASE_MAX } from "./rubric-formula.js";
 
 const CLIP = 120;
-const isPlain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 // --- checkTables ----------------------------------------------------------------
 
@@ -15,7 +16,7 @@ const isPlain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 function tableState(tables, name) {
   let raw;
   try {
-    if (!isPlain(tables) || !Object.hasOwn(tables, name)) return "absent";
+    if (!isNonArrayObject(tables) || !Object.hasOwn(tables, name)) return "absent";
     raw = tables[name];
   } catch {
     return "unreadable";
@@ -38,10 +39,14 @@ function columnRefs(c) {
     if (at === "self") {
       if (typeof v === "string") out.push({ field: k, column: v }); // `b` may be { const }: not a column
     } else if (at === "self.column") {
-      if (isPlain(v) && typeof v.column === "string") out.push({ field: `${k}.column`, column: v.column });
+      if (isNonArrayObject(v) && typeof v.column === "string") out.push({ field: `${k}.column`, column: v.column });
+    } else if (k === "where" && isNonArrayObject(v)) { // a formula tree (RULED #93)
+      walkFormula(v, (node, path) => {
+        for (const f of ["col", "column"]) if (node !== null && typeof node[f] === "string") out.push({ field: `${path}.${f}`, column: node[f] });
+      });
     } else if (at === "each.column" && Array.isArray(v)) {
       v.forEach((e, i) => {
-        if (isPlain(e) && typeof e.column === "string") out.push({ field: `${k}[${i}].column`, column: e.column });
+        if (isNonArrayObject(e) && typeof e.column === "string") out.push({ field: `${k}[${i}].column`, column: e.column });
       });
     }
     // `columns` ("each", diff onlyColumnsChanged) names no header the engine reads: it is not checked
@@ -95,20 +100,20 @@ function buildProblems(spec, tables) {
 
   // signed inputs: name -> sha256 (a malformed inputs list is a createRubric refusal, reported in `whole`; read what is readable)
   const signed = new Map();
-  if (isPlain(s) && Array.isArray(s.inputs)) for (const i of s.inputs) if (isPlain(i) && typeof i.name === "string" && typeof i.sha256 === "string" && !signed.has(i.name)) signed.set(i.name, i.sha256);
+  if (isNonArrayObject(s) && Array.isArray(s.inputs)) for (const i of s.inputs) if (isNonArrayObject(i) && typeof i.name === "string" && typeof i.sha256 === "string" && !signed.has(i.name)) signed.set(i.name, i.sha256);
   const inputNames = new Set(signed.keys());
 
   // pass 1: every check, in order, with its own createRubric refusal when it is a cells-family check
-  const cps = isPlain(s) && isPlain(s.checkpoints) ? Object.keys(s.checkpoints) : [];
+  const cps = isNonArrayObject(s) && isNonArrayObject(s.checkpoints) ? Object.keys(s.checkpoints) : [];
   /** @type {any[]} */
   const entries = [];
   cps.forEach((cpId, ci) => {
     const cp = s.checkpoints[cpId];
-    if (!isPlain(cp) || !Array.isArray(cp.checks)) return;
+    if (!isNonArrayObject(cp) || !Array.isArray(cp.checks)) return;
     cp.checks.forEach((c, n) => {
       /** @type {{ci: number, cpId: string, n: number, c: any, id: string|undefined, refused: {path: string, message: string}|null, cells: boolean}} */
-      const e = { ci, cpId, n, c, id: isPlain(c) && typeof c.id === "string" ? clip(c.id, CLIP) : undefined, refused: null, cells: false };
-      if (isPlain(c) && typeof c.rule === "string" && CELLS_RULES.includes(c.rule)) {
+      const e = { ci, cpId, n, c, id: isNonArrayObject(c) && typeof c.id === "string" ? clip(c.id, CLIP) : undefined, refused: null, cells: false };
+      if (isNonArrayObject(c) && typeof c.rule === "string" && CELLS_RULES.includes(c.rule)) {
         e.cells = true;
         e.refused = checkRefusal(c, `spec.checkpoints.${cpId}.checks[${n}]`, inputNames);
       }
@@ -316,6 +321,51 @@ function locate(whole, cps, entries) {
 
 const SCHEMA_RULES = ["cells", "table"];
 
+const strictObject = (properties, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
+const oneOp = (...ops) => ({ type: "string", enum: ops });
+const ref = (name) => ({ $ref: `#/$defs/${name}` });
+const columnRule = (key, columns) => [ // count needs no column; every other function does
+  strictObject({ [key]: oneOp("count"), column: columns }, [key]),
+  strictObject({ [key]: oneOp(...AGG_FNS.filter((f) => f !== "count")), column: columns }),
+];
+/** The `$defs` of the formula tree (RULED #93): `value` (a number or date node) and `condition` (a boolean node). */
+function formulaDefs(columns) {
+  const column = { type: "string", enum: columns };
+  const num = { type: "number" };
+  const value = ref("value");
+  const compare = (left, right) => strictObject({ op: oneOp(...COMPARE_OPS), left, right });
+  return {
+    percent: strictObject({ percent: num }),
+    value: {
+      anyOf: [
+        strictObject({ col: column }),
+        strictObject({ num }),
+        strictObject({ date: { type: "string", description: "a real date YYYY-MM-DD" } }),
+        ...columnRule("agg", column),
+        strictObject({ op: oneOp(...MATH_OPS), args: { type: "array", items: value, minItems: 2, maxItems: 2 } }),
+        strictObject({ op: oneOp("percentOf"), pct: ref("percent"), of: value }),
+        strictObject({ op: oneOp("daysBetween"), from: value, to: value }),
+      ],
+    },
+    condition: {
+      anyOf: [
+        compare(value, value),
+        compare(strictObject({ col: column }), ref("percent")),
+        compare(ref("percent"), strictObject({ col: column })),
+        strictObject({ op: oneOp("equals"), col: column, text: { type: "string", minLength: 1, maxLength: SIGNED_LIMITS.signed } }),
+        strictObject({ op: oneOp("containsPhrase"), col: column, phrase: { type: "string", minLength: 1, maxLength: PHRASE_MAX, description: "words joined by one space, starting and ending with a letter or digit" } }),
+        strictObject({ op: oneOp("isEmpty"), col: column }),
+        strictObject({ op: oneOp("and", "or"), args: { type: "array", items: ref("condition"), minItems: 2, maxItems: MAX_ARGS } }),
+        strictObject({ op: oneOp("not"), arg: ref("condition") }),
+      ],
+    },
+  };
+}
+
+// what checkSchema leaves out unless `formula: true` (RULED #93): without it the output is exactly the 0.44.0 schema
+const FORMULA_OPS = ["formula", "formulaAll"];
+const FORMULA_FIELDS = ["aggregate", "percentColumns", "lang"];
+
 /** The vocabulary field -> JSON schema mapping (cells-prd.md §11.4). `ctx` carries the enums; an unknown type THROWS so a new one cannot be dropped silently. */
 function fieldSchema(name, d, ctx) {
   const withDesc = (o) => (typeof d.description === "string" ? { ...o, description: d.description } : o);
@@ -333,11 +383,20 @@ function fieldSchema(name, d, ctx) {
       return withDesc({ type: "object", properties: { column: colEnum(), row: { type: "integer", minimum: 2 } }, required: ["column", "row"], additionalProperties: false });
     case "condition-list": {
       const lit = { anyOf: [{ type: "number" }, { type: "string" }] };
-      return withDesc({
+      const list = {
         type: "array", minItems: 1, maxItems: SIGNED_LIMITS.conds,
         items: { type: "object", properties: { column: colEnum(), cmp: { type: "string", enum: [...d.cmps] }, value: lit, lo: lit, hi: lit }, required: ["column", "cmp"], additionalProperties: false },
-      });
+      };
+      // with the formula ops: the list, or one formula node
+      return ctx.formula ? { anyOf: [list, ref("condition")], description: `${d.description} ${d.formula}` } : withDesc(list);
     }
+    case "aggregate":
+      return withDesc({ anyOf: columnRule("fn", colEnum()) });
+    case "percent-column-list":
+      return withDesc({
+        type: "array", minItems: 1, maxItems: SIGNED_LIMITS.decimals,
+        items: { type: "object", properties: { column: colEnum(), as: { type: "string", enum: [...PERCENT_AS] } }, required: ["column", "as"], additionalProperties: false },
+      });
     case "date-format-list":
       return withDesc({
         type: "array", minItems: 1, maxItems: SIGNED_LIMITS.dateFormats,
@@ -390,33 +449,35 @@ function stringArray(v, what) {
  * strings, `table` an enum of the table names, ONE `op` enum across the rules (no per-op `oneOf`), `additionalProperties: false`. The caller
  * wraps it (an array, `maxItems`, its own extra fields) and may drop properties; a dropped property must also be dropped from `required`.
  * Call it once per table (`tables: [name]`, that table's `columns`).
- * @param {{ rules: ("cells"|"table")[], columns: string[], tables: string[] }} args
+ * @param {{ rules: ("cells"|"table")[], columns: string[], tables: string[], formula?: boolean }} args
  * @returns {object|null}
- * @when Reach for this when an AI must draft a `cells` or `table` check as structured output: it gives the exact schema for one check, so a column it names is one of the real headers and a table is one of the real tables, instead of you hand-writing (and drifting from) the field list. Build one schema per table, wrap it in your own array, and still run `createRubric` and `checkTables` on the result: a schema cannot say which fields an op requires.
+ * @when Reach for this when an AI must draft a `cells` or `table` check as structured output: it gives the exact schema for one check, so a column it names is one of the real headers and a table is one of the real tables, instead of you hand-writing (and drifting from) the field list. Build one schema per table, wrap it in your own array, and still run `createRubric` and `checkTables` on the result: a schema cannot say which fields an op requires. Pass `formula: true` when the drafter may also write a signed formula tree (ops `formula` / `formulaAll`); it needs a provider that accepts `$defs` / `$ref` recursion.
  * @category rubric
- * @signature checkSchema(args: { rules: string[], columns: string[], tables: string[] }) => object | null
- * @fails Throws a TypeError only for caller misuse: `args` not an object, `rules` empty or holding anything but "cells" / "table", `columns` or `tables` not an array of strings. Returns null when `columns` or `tables` is empty (an empty enum cannot be built). Header strings of any shape (empty, "__proto__", very long) become plain enum data. A fresh object each call with a stable key order.
+ * @signature checkSchema(args: { rules: string[], columns: string[], tables: string[], formula?: boolean }) => object | null
+ * @fails Throws a TypeError only for caller misuse: `args` not an object, `rules` empty or holding anything but "cells" / "table", `columns` or `tables` not an array of strings, `formula` given and not a boolean. Without `formula` (or `false`) the schema offers no formula op or field and uses no `$defs` / `$ref`. With `formula: true` the op enum adds `formula` / `formulaAll`, `where` becomes `anyOf` the condition list or one node, `aggregate`, `percentColumns` and `lang` are offered, and the tree is `$defs` / `$ref` (it cannot say types, depth or node count: `createRubric` checks those). Returns null when `columns` or `tables` is empty (an empty enum cannot be built). Header strings of any shape (empty, "__proto__", very long) become plain enum data. A fresh object each call with a stable key order.
  * @example
  * import { checkSchema } from "bareguard";
  * const schema = checkSchema({ rules: ["cells", "table"], columns: ["Id", "Amount"], tables: ["invoices"] });
  * schema.properties.column.enum; // ["Id", "Amount"]
  */
 export function checkSchema(args) {
-  let rules, columns, tables;
+  let rules, columns, tables, formula;
   try {
-    if (!isPlain(args)) throw new TypeError("checkSchema: args must be an object");
+    if (!isNonArrayObject(args)) throw new TypeError("checkSchema: args must be an object");
     rules = args.rules;
     columns = args.columns;
     tables = args.tables;
+    formula = args.formula;
   } catch (e) {
     throw e instanceof TypeError && /^checkSchema: /.test(e.message) ? e : new TypeError("checkSchema: args is unreadable");
   }
   if (!isArr(rules) || rules.length === 0 || rules.some((r) => !SCHEMA_RULES.includes(r))) throw new TypeError('checkSchema: rules must be a non-empty array of "cells" and/or "table"');
+  if (formula !== undefined && typeof formula !== "boolean") throw new TypeError("checkSchema: formula must be a boolean");
   const ruleList = [...new Set(rules)];
   const cols = stringArray(columns, "columns");
   const tabs = stringArray(tables, "tables");
   if (cols.length === 0 || tabs.length === 0) return null;
-  const ctx = { columns: cols };
+  const ctx = { columns: cols, formula: formula === true };
   const vocab = rubricVocabulary.rules;
   const properties = {
     id: { type: "string", minLength: 1, maxLength: rubricVocabulary.common.id.maxLength },
@@ -424,13 +485,13 @@ export function checkSchema(args) {
   };
   const ops = [];
   for (const rule of ruleList) {
-    for (const op of Object.keys(vocab[rule].ops)) if (!ops.includes(op)) ops.push(op);
+    for (const op of Object.keys(vocab[rule].ops)) if (!ops.includes(op) && (ctx.formula || !FORMULA_OPS.includes(op))) ops.push(op);
   }
   const required = ["id", "rule", "table", "op"];
   const seenFields = new Set(["id", "rule"]);
   for (const rule of ruleList) {
     for (const [name, d] of Object.entries(vocab[rule].fields)) {
-      if (seenFields.has(name)) continue;
+      if (seenFields.has(name) || (!ctx.formula && FORMULA_FIELDS.includes(name))) continue;
       seenFields.add(name);
       if (name === "table") properties.table = { type: "string", enum: tabs, description: d.description };
       else if (name === "claim") properties.claim = { type: "string", minLength: 1, maxLength: d.maxLength, description: d.description };
@@ -439,7 +500,7 @@ export function checkSchema(args) {
     }
   }
   if (ruleList.length === 1 && ruleList[0] === "cells") required.push("claim");
-  return { type: "object", properties, required, additionalProperties: false };
+  return { type: "object", properties, required, additionalProperties: false, ...(ctx.formula ? { $defs: formulaDefs(cols) } : {}) };
 }
 
 // --- claimSchema ----------------------------------------------------------------

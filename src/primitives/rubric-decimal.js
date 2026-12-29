@@ -89,6 +89,17 @@ export function normDec(neg, int, frac) {
   return { neg, int, frac };
 }
 
+/** A finite JS number as a plain decimal string, never an exponent: the shortest repr of the double, exactly (1e-7 is "0.0000001", 1e21 is "1000000000000000000000"). */
+export function plainDecimal(v) {
+  const s = String(v);
+  const m = /^(-?)(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(s);
+  if (m === null) return s;
+  const digits = m[2] + (m[3] ?? "");
+  const point = m[2].length + +m[4]; // where the decimal point falls in `digits`
+  if (point <= 0) return `${m[1]}0.${"0".repeat(-point)}${digits}`;
+  if (point >= digits.length) return m[1] + digits + "0".repeat(point - digits.length);
+  return `${m[1]}${digits.slice(0, point)}.${digits.slice(point)}`;
+}
 export function decToString(d) {
   return (d.neg ? "-" : "") + d.int + (d.frac ? "." + d.frac : "");
 }

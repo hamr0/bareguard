@@ -6,8 +6,11 @@
 // number of times). Values compare as exact decimals (parseGrammar), never floats.
 
 import { normalizeForQuote, clip } from "./rubric.js";
-import { parseGrammar, decToString } from "./rubric-decimal.js";
-import { isRealDay } from "./rubric-months.js";
+import { parseGrammar, decToString, plainDecimal } from "./rubric-decimal.js";
+import { isIsoDay, MONTH_LANGS } from "./rubric-months.js";
+import { datesWritten } from "./rubric-locate.js";
+import { walkFormula } from "./rubric-formula.js";
+import { collapseWs, carriesOnEdges, foldCarry } from "./rubric-carry.js";
 
 const CLIP = 120;
 const U_MINUS = 0x2212;
@@ -60,17 +63,23 @@ function suffixAt(t, d) {
 }
 
 /**
- * Scan text (already normalized) once. Returns what it says: `nums` (canonical decimal strings, bare and amount tokens),
+ * Scan text (already normalized) once. Returns what it says: `nums` (canonical decimal strings, bare and amount tokens), the same
+ * split into `percents` (written with "%", glued or after one space) and `plain` (without), for formula trees (RULED #93),
  * `dates` (real ISO dates), `times` (minutes of the day).
  */
 function scan(text) {
   const n = text.length;
   const nums = new Set();
+  const percents = new Set();
+  const plainNums = new Set();
   const dates = new Set();
   const times = new Set();
-  const addNum = (dec, neg) => {
+  const addNum = (dec, neg, at) => {
     if (neg && !(dec.int === "0" && dec.frac === "")) dec.neg = true;
-    nums.add(decToString(dec));
+    const v = decToString(dec);
+    nums.add(v);
+    const c = text.charCodeAt(at);
+    (c === 37 || (c === 32 && text.charCodeAt(at + 1) === 37) ? percents : plainNums).add(v); // at = just past the token
   };
 
   // a token that starts with a digit at s (signed: the sign sits at s - 1). Returns where the scan resumes (always > s).
@@ -148,10 +157,10 @@ function scan(text) {
     if (dec === null) return e;
     if (t === e && isSym(text.charCodeAt(e))) { // 150€
       if (signed || glue(text.codePointAt(e + 1))) return skipGlue(text, e + 1);
-      addNum(dec, false);
+      addNum(dec, false, e + 1);
       return e + 1;
     }
-    addNum(dec, signed && text.charCodeAt(s - 1) === 45);
+    addNum(dec, signed && text.charCodeAt(s - 1) === 45, e);
     return e;
   }
 
@@ -168,7 +177,7 @@ function scan(text) {
     const dec = parseGrammar(text, s, t);
     if (dec === null) return e;
     if (t === e && isSym(text.charCodeAt(e))) return skipGlue(text, e + 1); // $43$ : a symbol on both sides
-    addNum(dec, false);
+    addNum(dec, false, e);
     return e;
   }
 
@@ -189,14 +198,13 @@ function scan(text) {
       else i++;
     } else i++;
   }
-  return { nums, dates, times };
+  return { nums, percents, plain: plainNums, dates, times };
 }
 
 // --- the exports ---------------------------------------------------------------
 
 const KINDS = ["number", "date", "time"];
 const UNREADABLE = Symbol("unreadable");
-const RE_ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
 const RE_HM = /^(\d{2}):(\d{2})$/;
 
 /** What a missing entry shows of a value: a number as given, a string clipped, a boolean, else a type name. */
@@ -207,17 +215,6 @@ function carry(v) {
   if (v === null) return "null";
   if (isArr(v) === true) return "array";
   return isArr(v) === null ? "unreadable" : typeof v;
-}
-/** A finite JS number as a plain decimal string, never an exponent: the shortest repr of the double, exactly (1e-7 is "0.0000001", 1e21 is "1000000000000000000000"). */
-function plainDecimal(v) {
-  const s = String(v);
-  const m = /^(-?)(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(s);
-  if (m === null) return s;
-  const digits = m[2] + (m[3] ?? "");
-  const point = m[2].length + +m[4]; // where the decimal point falls in `digits`
-  if (point <= 0) return `${m[1]}0.${"0".repeat(-point)}${digits}`;
-  if (point >= digits.length) return m[1] + digits + "0".repeat(point - digits.length);
-  return `${m[1]}${digits.slice(0, point)}.${digits.slice(point)}`;
 }
 /** The canonical form of a literal for its kind, or null when the value is wrong for it. */
 function canonOf(kind, v) {
@@ -230,10 +227,7 @@ function canonOf(kind, v) {
     if (neg && !(dec.int === "0" && dec.frac === "")) dec.neg = true;
     return decToString(dec);
   }
-  if (kind === "date") {
-    const m = typeof v === "string" ? RE_ISO.exec(v) : null;
-    return m !== null && isRealDay(+m[1], +m[2], +m[3]) ? v : null;
-  }
+  if (kind === "date") return isIsoDay(v) ? v : null;
   const m = typeof v === "string" ? RE_HM.exec(v) : null; // time
   return m !== null && +m[1] <= 23 && +m[2] <= 59 ? +m[1] * 60 + +m[2] : null;
 }
@@ -323,34 +317,129 @@ const NUM_VALUE = ["gt", "gte", "lt", "lte", "eq"];
 const DATE_VALUE = ["before", "after", "dateOn"];
 const NO_LITERAL = ["equals", "empty", "notEmpty"];
 
+/** The literals of a formula tree, in reading order: `{ path, kind, value, times }` (`times` = a direct argument of `times`). */
+function formulaLiterals(where) {
+  const out = [];
+  walkFormula(where, (node, path, parent) => {
+    if (node === null) { out.push({ path, kind: "invalid", value: UNREADABLE }); return; }
+    const times = parent !== null && read(parent, "op") === "times";
+    for (const [field, kind] of [["num", "number"], ["percent", "percent"], ["date", "date"], ["text", "text"], ["phrase", "text"]]) {
+      const v = read(node, field);
+      if (v !== undefined) out.push({ path: `${path}.${field}`, kind, value: v, times, phrase: field === "phrase" });
+    }
+  });
+  return out;
+}
+
+/** The caller's number words that stand in `said` at word edges: the percent and num values they ground. Bad entries ground nothing. */
+function wordValues(words, lower) {
+  const percents = new Set();
+  const nums = new Set();
+  const len = isArr(words) === true ? lengthOf(words) : null;
+  for (let i = 0; len !== null && i < len; i++) {
+    try {
+      const e = words[i];
+      const word = isObj(e) ? read(e, "word") : undefined;
+      if (typeof word !== "string" || !phraseSaid(lower, word, lowerCarry)) continue;
+      const percent = read(e, "percent");
+      const num = read(e, "num");
+      if (percent !== undefined && canonOf("number", percent) !== null) percents.add(canonOf("number", percent));
+      if (num !== undefined && canonOf("number", num) !== null) nums.add(canonOf("number", num));
+    } catch {
+      // an unreadable entry grounds nothing
+    }
+  }
+  return { percents, nums };
+}
+
+/** Lowered, whitespace collapsed, NOT in NFC: `equals` text matches exactly, so grounding it and the number words ignores case only. */
+const lowerCarry = (s) => collapseWs(s.toLowerCase());
+
+/** Is `phrase` in `hay` at word edges? `form` made `hay` from the text and is applied to the phrase too; `foldCarry` for a `phrase` literal, as `containsPhrase` matches it. */
+function phraseSaid(hay, phrase, form) {
+  const p = form(normalizeForQuote(phrase)).trim();
+  return p !== "" && carriesOnEdges(hay, p);
+}
+
+/** `groundedLiterals` for a `formula` / `formulaAll` check (RULED #93). */
+function groundedFormula(check, text, words) {
+  const where = read(check, "where");
+  const lits = where === undefined ? [] : formulaLiterals(where);
+  const textOk = typeof text === "string";
+  let said = null;
+  try {
+    if (textOk) {
+      let norm = normalizeForQuote(text);
+      const lower = lowerCarry(norm);
+      const folded = foldCarry(norm);
+      const lang = read(check, "lang");
+      const written = MONTH_LANGS.includes(lang) ? datesWritten(norm, lang) : [];
+      // a date as written is one token: its digits are not bare numbers
+      for (const d of written) norm = norm.slice(0, d.start) + " ".repeat(d.end - d.start) + norm.slice(d.end);
+      const s = scan(norm);
+      for (const d of written) s.dates.add(d.iso);
+      said = { ...s, lower, folded, words: wordValues(words, lower) };
+    }
+  } catch {
+    said = null; // a failure grounds nothing
+  }
+  const grounded = (l) => {
+    if (said === null) return false;
+    if (l.kind === "text") return typeof l.value === "string" && (l.phrase ? phraseSaid(said.folded, l.value, foldCarry) : phraseSaid(said.lower, l.value, lowerCarry));
+    if (l.kind === "date") return canonOf("date", l.value) !== null && said.dates.has(l.value);
+    const canon = canonOf("number", l.value);
+    if (canon === null) return false;
+    if (l.kind === "percent") return said.percents.has(canon) || said.words.percents.has(canon);
+    return said.plain.has(canon) || (l.times && said.words.nums.has(canon));
+  };
+  const missing = [];
+  for (const l of lits) {
+    let ok = false;
+    try {
+      ok = l.kind !== "invalid" && grounded(l);
+    } catch {
+      ok = false;
+    }
+    if (!ok) missing.push({ path: l.path, kind: l.kind, value: carry(l.value) });
+  }
+  return { ok: textOk && missing.length === 0, missing, ...(textOk ? {} : { why: "not-a-string" }) };
+}
+
 /**
  * Is every number and date literal a drafted `cells` / `table` check carries something the person said in `text`? The literals read:
  * `where[i].value` for gt gte lt lte eq and `where[i].lo` / `.hi` for between (numbers); `where[i].value` for before after dateOn and
  * `where[i].lo` / `.hi` for dateBetween, and `asOf` (dates); the row-math `b.const` (a number). Not read: `equals` text, `needle`,
  * `keyValue`, band bounds, `n`, `tolerance`, `range`, `exceptKeys`. Built on `groundedValues`, so the reader rules are the same.
+ * A `formula` / `formulaAll` check (RULED #93) is walked as a tree: every `num`, `percent`, `date`, `text` and `phrase` (a `phrase` is
+ * looked for in Unicode NFC, as `containsPhrase` matches it; `equals` text and number words compare characters as stored). There a
+ * number written with "%" grounds only a `{ percent }` (and only that form grounds one), `words` may name number words, and a signed
+ * `lang` reads dates as written.
  * @param {object} check a drafted check (a plain object; not mutated)
  * @param {string} text the person's words, ONE string the caller assembles (the job line plus its rules)
+ * @param {{word: string, percent?: number, num?: number}[]} [words] formula only: the caller's number words; a `percent` entry grounds only a `{ percent }`, a `num` entry only a direct argument of `times`
  * @returns {{ ok: boolean, missing: {path: string, kind: string, value: any}[], why?: string }}
  * @when Reach for this right after an AI drafted a `cells` or `table` check from the person's request: every threshold, bound and date it wrote must be in what the person said, so the check cannot silently use an invented number. Pass the person's whole instruction as one string. It judges only the literals, not whether the check is valid (that is `createRubric` and `checkTables`).
  * @category rubric
- * @signature groundedLiterals(check: object, text: string) => { ok: boolean, missing: {path: string, kind: string, value: any}[], why?: string }
- * @fails Never throws. `missing` lists, in check order (`where` entries in order, then `asOf`, then `b.const`), each literal the text does not say, with its field `path` (like `where[1].value`, `asOf`, `b.const`) and its kind (number or date). A literal of the wrong type (a numeric string, a non-finite number, a non-ISO or unreal date, an absent `lo`) is itself missing. A `check` that is not a plain object is `missing: [{ path: "", kind: "check", value: <type name> }]`; a throwing getter or Proxy yields missing entries, never a throw: a `where` entry that is not a plain object, throws, or has an unreadable or unknown `cmp` is a missing entry with `path` `where[i]` and kind "invalid" (only `equals`, `empty`, `notEmpty` are known to carry no literal). A `text` that is not a string grounds nothing (every literal missing, `why: "not-a-string"`).
+ * @signature groundedLiterals(check: object, text: string, words?: {word: string, percent?: number, num?: number}[]) => { ok: boolean, missing: {path: string, kind: string, value: any}[], why?: string }
+ * @fails Never throws. `missing` lists, in check order (`where` entries in order, then `asOf`, then `b.const`), each literal the text does not say, with its field `path` (like `where[1].value`, `asOf`, `b.const`) and its kind (number or date). A literal of the wrong type (a numeric string, a non-finite number, a non-ISO or unreal date, an absent `lo`) is itself missing. A `check` that is not a plain object is `missing: [{ path: "", kind: "check", value: <type name> }]`; a throwing getter or Proxy yields missing entries, never a throw: a `where` entry that is not a plain object, throws, or has an unreadable or unknown `cmp` is a missing entry with `path` `where[i]` and kind "invalid" (only `equals`, `empty`, `notEmpty` are known to carry no literal). On any other op, a `where` that is an object and not a list (a formula tree) is a missing entry with `path` `where`. A `text` that is not a string grounds nothing (every literal missing, `why: "not-a-string"`). On a formula check the missing kinds are number, percent, date, text and "invalid" (a node that is not an object, throws, or is past 64 nodes or depth 8), `path` is like `where.right.num`, and a `words` entry that is malformed grounds nothing.
  * @example
  * import { groundedLiterals } from "bareguard";
  * const check = { id: "big", rule: "cells", table: "t", claim: "a", op: "countIf", where: [{ column: "Amount", cmp: "gt", value: 500 }, { column: "Due", cmp: "after", value: "2026-11-01" }] };
  * groundedLiterals(check, "count invoices over $500 due after 2026-11-30");
  * // { ok: false, missing: [{ path: "where[1].value", kind: "date", value: "2026-11-01" }] }
  */
-export function groundedLiterals(check, text) {
+export function groundedLiterals(check, text, words) {
   if (!isObj(check)) {
     const r = groundedValues([], text);
     return { ok: false, missing: [{ path: "", kind: "check", value: carry(check) }], ...(r.why ? { why: r.why } : {}) };
   }
+  const op = read(check, "op");
+  if (op === "formula" || op === "formulaAll") return groundedFormula(check, text, words);
   /** @type {{path: string, kind: string, value: any}[]} */
   const lits = [];
   const where = read(check, "where");
   if (where === UNREADABLE) lits.push({ path: "where", kind: "invalid", value: UNREADABLE });
-  else if (isArr(where) === null) lits.push({ path: "where", kind: "invalid", value: UNREADABLE });
+  else if (isArr(where) === null || isObj(where)) lits.push({ path: "where", kind: "invalid", value: UNREADABLE }); // unreadable, or a formula tree on a non-formula op: its literals are not read, so it is not grounded
   else if (isArr(where) === true) {
     let len = lengthOf(where);
     if (len === null) {

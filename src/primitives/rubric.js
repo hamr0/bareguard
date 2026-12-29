@@ -18,7 +18,10 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { resolveWithSymlinks, findSymlinkComponent, within, norm } from "./fs.js";
-import { evaluate, makeEnv, tableShaOf, signedProblem, ruleFieldNames, CELLS_RULES, CELLS_GAP_KINDS, FIELD_DOCS, VOCAB_OPS, EXAMPLE_TABLES, DECIMALS_EXAMPLE, DATE_FORMATS, DECIMAL_STYLES, TABLE_MAX_CELLS, TABLE_MAX_CHARS, CLAIM_MAX } from "./rubric-cells.js";
+import { isNonArrayObject } from "./plain-object.js";
+import { MAX_DEPTH as FORMULA_MAX_DEPTH } from "./rubric-formula.js";
+import { collapseWs, carriesOnEdges, carriesOnEdgesAt, foldCarry, nfcBounded } from "./rubric-carry.js";
+import { evaluate, makeEnv, formulaRowsOf, tableShaOf, signedProblem, ruleFieldNames, CELLS_RULES, CELLS_GAP_KINDS, FIELD_DOCS, VOCAB_OPS, EXAMPLE_TABLES, DECIMALS_EXAMPLE, DATE_FORMATS, DECIMAL_STYLES, TABLE_MAX_CELLS, TABLE_MAX_CHARS, CLAIM_MAX } from "./rubric-cells.js";
 import { evalItemShape, resolveItemPath, cleanPiece, COMPARE_KINDS, UNIQUE_KINDS } from "./rubric-item-shape.js";
 import { MONTH_LANGS, MONTH_NAME_MAX } from "./rubric-months.js";
 import { parseBound, compareBounds, decideQuote, parseClaimValue, displayCanon, parseClaimText, textPresent, textAfter, textSpanPresent, textSpanAfter } from "./rubric-locate.js";
@@ -120,7 +123,7 @@ import { parseBound, compareBounds, decideQuote, parseClaimValue, displayCanon, 
  * @property {string|null} outputSha sha256 (hex) of `opts.outputBytes`, else of a string output's UTF-8 bytes; null for an object output with no `outputBytes`
  * @property {Gap[]} gaps what the worker may see; [] unless red
  * @property {Fault|null} fault the first fault, when stopped
- * @property {{gaps: Gap[], faults: Fault[], evidence: EvidenceEntry[], evidenceTotal?: number, matched: {check: string, phrases: string[], phrasesTotal?: number}[], expected?: Object<string, any>[]}} full everything, for the human. `expected` (present only when a `cells`/`table`/`diff` check computed one): one entry `{ check, ...}` per such check with the answer bareguard computed (`value`, `rows`, `totals`, ...; row lists capped at 200 with a `...Total`). Never in `gaps`. `evidence` (RULED #66): where each `cited` check that signs `decides` read, one entry per claim (first 100 claims per check; `evidenceTotal` = all such claims in the call, present only when some were cut). Never in `gaps`, never in the audit line. `matched` (RULED #69): one entry `{ check, phrases, phrasesTotal? }` per GREEN `carriesAny` check (the signed phrases found, in signed order, at most 20; `phrasesTotal` only when cut); always present, `[]` when none; never in `gaps`, the audit line or the humanChannel ask.
+ * @property {{gaps: Gap[], faults: Fault[], evidence: EvidenceEntry[], evidenceTotal?: number, matched: {check: string, phrases: string[], phrasesTotal?: number}[], expected?: Object<string, any>[], matches?: {check: string, rows: number[], unknown: number[], rowsTotal?: number, unknownTotal?: number}[]}} full everything, for the human. `expected` (present only when a `cells`/`table`/`diff` check computed one): one entry `{ check, ...}` per such check with the answer bareguard computed (`value`, `rows`, `totals`, ...; row lists capped at 200 with a `...Total`). Never in `gaps`. `evidence` (RULED #66): where each `cited` check that signs `decides` read, one entry per claim (first 100 claims per check; `evidenceTotal` = all such claims in the call, present only when some were cut). Never in `gaps`, never in the audit line. `matched` (RULED #69): one entry `{ check, phrases, phrasesTotal? }` per GREEN `carriesAny` check (the signed phrases found, in signed order, at most 20; `phrasesTotal` only when cut); always present, `[]` when none; never in `gaps`, the audit line or the humanChannel ask. `matches` (RULED #93; present only when a `formula` / `formulaAll` check evaluated): the row numbers where its tree is true (`rows`) and unknown (`unknown`), at most 100,000 numbers over the call (`rowsTotal` / `unknownTotal` when cut), on green and red; never in `gaps`, the audit line or the humanChannel ask.
  * @property {Object<string, {baseline:number, baselineSource:{anchor:string, route:string}}>} baselines seed baselines this call measured, for the caller/gate to record
  * @property {Object<string, {count:number, sha256:string}>} callerItems caller item lists this call used (count + sha256 of the JSON list), for the audit
  */
@@ -133,12 +136,16 @@ const QUOTE_WORK_CAP = 128 * 1024 * 1024; // `cited`: distinct quotes x normaliz
 export const MAX_ITEMS = 20; // offender-list bound in a gap
 const EVIDENCE_CLAIMS = 100; // RULED #66: claims per `cited` check that get an evidence entry
 const EVIDENCE_SPANS = 50; // RULED #66: spans per evidence entry
+const MATCH_ENTRIES = 100_000; // RULED #93: row numbers `full.matches` holds over one call
 const QUOTE_MAX_CHARS = 4000; // `cited` with `decides`: a normalized quote over this is `quote-too-long` (bounds the extraction work; §4.6)
 const CLIP = 120; // a caller-MEASURED / output-derived string inside a gap (never a signed one)
 const MAX_SIGNED_LEN = 1000; // a signed name/phrase/value is refused past this at createRubric, so it rides a gap UNCLIPPED
 const FAULT_DETAIL_CLIP = 200;
 export const MAX_LIST = 100_000; // caller/output list we will walk (each filesChanged path costs an lstat)
 const MAX_SNAPSHOT_DEPTH = 16;
+// RULED #93: a formula `where` costs TWO levels per tree node (`args` array + object), so its subtree gets its own budget, enough for
+// checkFormula to refuse a too-deep tree itself (at MAX_DEPTH + 1). Every other value keeps the limit above.
+const FORMULA_WHERE_LEVELS = 2 * FORMULA_MAX_DEPTH + 4;
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const FOUNDATIONAL_IDS = new Set(["happened", "clean", "agree", "signed"]);
 const SHA_HEX = /^[0-9a-f]{64}$/;
@@ -186,8 +193,8 @@ function deepFreeze(o) {
  * a cycle). Every value is read exactly once, so later validation sees what the
  * hash saw.
  */
-function snapshot(v, where, depth) {
-  if (depth > MAX_SNAPSHOT_DEPTH) throw fail(where, "is nested too deeply (or cyclic)");
+function snapshot(v, where, depth, max = MAX_SNAPSHOT_DEPTH) {
+  if (depth > max) throw fail(where, "is nested too deeply (or cyclic)");
   if (v === null) return null;
   const t = typeof v;
   if (t === "string" || t === "boolean") return v;
@@ -201,15 +208,19 @@ function snapshot(v, where, depth) {
       const out = [];
       const len = v.length;
       if (!Number.isInteger(len) || len > MAX_LIST) throw fail(where, "is an array that is too long");
-      for (let i = 0; i < len; i++) out.push(snapshot(v[i], `${where}[${i}]`, depth + 1));
+      for (let i = 0; i < len; i++) out.push(snapshot(v[i], `${where}[${i}]`, depth + 1, max));
       return out;
     }
     const proto = Object.getPrototypeOf(v);
     if (proto !== Object.prototype && proto !== null) throw fail(where, "must be a plain object");
     const out = Object.create(null);
+    const op = Object.getOwnPropertyDescriptor(v, "op")?.value;
+    const formula = op === "formula" || op === "formulaAll";
     for (const k of Object.keys(v)) {
       if (RESERVED_KEYS.has(k)) throw fail(`${where}.${k}`, "is a reserved key name");
-      out[k] = snapshot(v[k], `${where}.${k}`, depth + 1);
+      // extended at most ONCE on a path (max is still the default), so a cycle through `where` stays bounded
+      const childMax = formula && k === "where" && max === MAX_SNAPSHOT_DEPTH ? depth + 1 + FORMULA_WHERE_LEVELS : max;
+      out[k] = snapshot(v[k], `${where}.${k}`, depth + 1, childMax);
     }
     return out;
   } catch (e) {
@@ -315,7 +326,7 @@ const DECIDES = {
       conditions: [
         "a presence decide holds phrases and the optional booleans any and edges, nothing else",
         "any: true is green when AT LEAST ONE phrase is in the quote (red kind none-found, item #<i>:d<j>:none-found, no phrase in it); absent or false = every phrase must be there (red phrase-missing)",
-        "edges: true matches each phrase on word edges like carriesAny (case-insensitive, a phrase space matches any whitespace run; so Changed is not found in unchanged); absent or false = substring, case-insensitive; with edges every phrase follows carriesAny's phrase rules (starts and ends with a letter or digit, only single ASCII spaces inside, unique ignoring case)",
+        "edges: true matches each phrase on word edges like carriesAny (case-insensitive, a phrase space matches any whitespace run; so Changed is not found in unchanged); absent or false = substring, case-insensitive; either way a cited decide compares characters as stored, without the NFC carriesAny applies; with edges every phrase follows carriesAny's phrase rules (starts and ends with a letter or digit, only single ASCII spaces inside, unique ignoring case)",
       ],
       // RULED #79: a worked example, run GREEN through checkStep by the tests (the `input` text is the signed `offers` input, its sha256 goes in spec.inputs)
       example: {
@@ -401,7 +412,7 @@ const ITEM_FIELDS = {
     "a spec is { kind, required?, ...the kind's options }; required defaults to false (an absent optional field is fine; a present one is still checked); an option the kind does not list is refused",
     "text: a string; minChars/maxChars count Unicode code points, minWords/maxWords count whitespace-separated runs; each min must be <= its max",
     "number: a finite JS number; with fromText: true a string is ALSO read (\"166\", \"1,234.50\"; the cells number reader; a string it rejects is bad-number), without it a string is wrong-type; null is wrong-type",
-    "number quantity (RULED #87, opt-in, refused together with fromText: true): { unit?, decimal? } reads ONE number out of a sentence-like string and never changes it. A JS number is accepted as is, EXCEPT with a signed unit (RULED #90): then a JS number is bad-number, because it carries no unit (without unit it is still accepted). With unit (a non-blank string of at most 100 characters, or 1 to 10 unique ones; a space inside is an exact multi-piece phrase like \"kWh/100 km\"): the string is split on spaces, a piece is cleaned for matching (a trailing citation [digits] stripped, then leading ( [ and trailing ) ] , ; . stripped, repeated), and every occurrence of a signed unit (whole pieces, case-sensitive: \"m\" never matches \"mm\", \"m2\" or \"3.5mm\") needs a clean number as the cleaned piece just before it; no occurrence, a missing or unclean number before one (\"74-76\"), or two different values is bad-number, the same value repeated is one value, all other text is ignored. An earlier number (ANY cleaned piece that holds a digit and no letter (\"5%\", \"$5\", \"5-6\" count) before the number, other than the number of another matched occurrence) is bad-number unless both a separator (the number's piece starts with ( or [, or a piece from the earlier number on ends with , ; ) or ]) and a letter piece between clear it: \"1 234 kg\", \"2 up to 3 cm\" are red, \"94 ft (29 m)\" reads 29. Without unit: pieces with a letter are text, pieces without a digit are skipped, a piece with a digit and no letter must be a clean number, and exactly one such piece must exist, else bad-number. decimal \".\" (default) reads like fromText (\"1,234.5\", an optional sign and one currency symbol); decimal \",\" makes \",\" the decimal mark and \".\" the thousands group (\"15,1\"; \"93.500\" is 93500). A string over 200 characters is bad-number. min/max/gt/lt, compare and uniqueBy run on the number read",
+    "number quantity (RULED #87, opt-in, refused together with fromText: true): { unit?, decimal? } reads ONE number out of a sentence-like string and never changes it. A JS number is accepted as is, EXCEPT with a signed unit (RULED #90): then a JS number is bad-number, because it carries no unit (without unit it is still accepted). With unit (a non-blank string of at most 100 characters, or 1 to 10 unique ones; a space inside is an exact multi-piece phrase like \"kWh/100 km\"): the string is split on spaces, a piece is cleaned for matching (a trailing citation [digits] stripped, then leading ( [ and trailing ) ] , ; . stripped, repeated), and every occurrence of a signed unit (whole pieces, case-sensitive: \"m\" never matches \"mm\", \"m2\" or \"3.5mm\") needs a clean number as the cleaned piece just before it; no occurrence, a missing or unclean number before one (\"74-76\"), or two different values is bad-number, the same value repeated is one value, all other text is ignored. An earlier number (ANY cleaned piece that holds a digit and no letter (\"5%\", \"$5\", \"5-6\" count) before the number, other than the number of another matched occurrence) is bad-number unless both a separator (the number's piece starts with ( or [, or a piece from the earlier number on ends with , ; ) or ]) and a letter piece between clear it: \"1 234 kg\", \"2 up to 3 cm\" are red, \"94 ft (29 m)\" reads 29. Without unit: trailing . , ; are stripped from each piece and nothing else (brackets stay, so \"(5)\" is bad-number), then pieces with a letter are text, pieces without a digit are skipped, a piece with a digit and no letter must be a clean number, and exactly one such piece must exist, else bad-number. decimal \".\" (default) reads like fromText (\"1,234.5\", an optional sign and one currency symbol); decimal \",\" makes \",\" the decimal mark and \".\" the thousands group (\"15,1\"; \"93.500\" is 93500). A string over 200 characters is bad-number. min/max/gt/lt, compare and uniqueBy run on the number read",
     "oneOf: a string equal to one of values (1 to 50 distinct non-blank strings); ignoreCase folds both sides with toLowerCase and refuses values equal after folding",
     "money: a string that reads, whole, as ONE money value like a cited money decide (currency and/or unit, at least one; decimal \",\" optional); min/max bound the amount",
     "date: a string that reads, whole, as ONE date: ISO YYYY-MM-DD unless lang or months (exclusive) is signed, like a cited date decide; min/max are ISO date strings",
@@ -810,99 +821,26 @@ function runMustCarry(ctx, c) {
 
 // --- carriesAny (RULED #69) ---------------------------------------------------
 
-const CARRY_WORD_CP = /^[\p{L}\p{M}\p{Nd}]$/u; // ONE code point at a time: a fixed class, never built from input
-const isAsciiWord = (c) => (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57); // the ASCII members of [\p{L}\p{M}\p{Nd}]
-function isCarryWordAt(t, i) {
-  if (i < 0 || i >= t.length) return false;
-  const c = t.charCodeAt(i);
-  if (c < 128) return isAsciiWord(c); // hot path: no allocation
-  return CARRY_WORD_CP.test(String.fromCodePoint(t.codePointAt(i)));
-}
-/** True when the code point ENDING at `e` (exclusive) is a word character; `e` = 0 is the text edge (not a word). */
-function wordEndsAt(t, e) {
-  if (e < 1) return false;
-  const u = t.charCodeAt(e - 1);
-  if (u < 128) return isAsciiWord(u);
-  const low = u >= 0xdc00 && u <= 0xdfff && e >= 2 && t.charCodeAt(e - 2) >= 0xd800 && t.charCodeAt(e - 2) <= 0xdbff;
-  return isCarryWordAt(t, low ? e - 2 : e - 1);
-}
-/**
- * RULED #69 amendment 3: collapse every whitespace run (the JS `\s` set, one UTF-16 unit per character, so a run never splits a
- * surrogate pair) to ONE ASCII space, in one native linear pass. The input is the lowered text (forgiving) or the raw text (strict).
- * WHY the word edges read the same on the collapsed text: (a) no `\s` character is a word character (`\p{L}\p{M}\p{Nd}`), so the
- * character before a match and the one after it are word or non-word identically whether it was a whole run or one space; (b) a
- * phrase holds no whitespace but single ASCII spaces (createRubric), so a phrase space matches exactly one collapsed space, which
- * is exactly "a run of 1+ whitespace" of the original; (c) the collapse is done AFTER `toLowerCase()`, never before: lowering
- * keeps every whitespace character whitespace and creates none (`İ` lowers to `i` + U+0307, both non-whitespace, a letter and a
- * combining mark), so the lowered text has the same runs as the raw one; (d) a run is made of BMP units only (no `\s` character is
- * astral), so collapsing never cuts or joins a surrogate pair, and `wordEndsAt` / `isCarryWordAt` still see whole code points.
- */
-const collapseWs = (s) => s.replace(/ \s+|[^\S ]\s*/g, " "); // a lone space is already collapsed: only a run that is not exactly " " is a match, so ordinary prose pays for no replacement
-
-/** KMP failure table of `p`: fail[k] = the length of the longest proper prefix of p[0..k] that is also its suffix. O(p.length). */
-function carryFailure(p) {
-  const fail = new Int32Array(p.length);
-  for (let i = 1, k = 0; i < p.length; i++) {
-    while (k > 0 && p.charCodeAt(i) !== p.charCodeAt(k)) k = fail[k - 1];
-    if (p.charCodeAt(i) === p.charCodeAt(k)) k++;
-    fail[i] = k;
-  }
-  return fail;
-}
+export { carriesOnEdgesAt }; // rubric-carry.js; rubric-locate.js imports it from here
 
 /**
- * Is the single-spaced `phrase` in the whitespace-collapsed `t` on word edges? `t` and `phrase` are in the SAME case. No RegExp
- * from signed input, and `t` is never re-read: KMP reads each text unit once (the pointer `k` rises by at most 1 per unit, and every
- * fall-back by `fail` lowers it, so at most 2n steps in all; while `k` is 0 a native one-unit `indexOf` skips ahead, forward only), then each full match costs one O(1) edge check (`wordEndsAt` before it,
- * `isCarryWordAt` after it, one code point each) and the scan continues from `fail[m - 1]`, so overlapping matches are all seen
- * (there are at most n). The first match with both edges is the answer. Cost O(n + c) per call, n = t.length, c = phrase.length.
- */
-function carriesOnEdges(t, phrase) {
-  return carriesOnEdgesAt(t, phrase) !== -1;
-}
-
-/** `carriesOnEdges` with a position: the start offset in `t` of the FIRST on-edge match of `phrase`, or -1. The match is `phrase.length` units long. Same single linear scan. */
-export function carriesOnEdgesAt(t, phrase) {
-  const m = phrase.length;
-  const fail = carryFailure(phrase);
-  const first = phrase[0];
-  const f0 = phrase.charCodeAt(0);
-  for (let i = 0, k = 0; i < t.length; i++) {
-    if (k === 0 && t.charCodeAt(i) !== f0) {
-      // nothing is partially matched: jump to the next unit equal to the phrase's first one. A one-unit native search only moves
-      // forward and reads each unit once, so the O(n + c) bound stands; it only makes the common non-matching text fast.
-      i = t.indexOf(first, i);
-      if (i === -1) return -1;
-    }
-    const u = t.charCodeAt(i);
-    while (k > 0 && u !== phrase.charCodeAt(k)) k = fail[k - 1];
-    if (u === phrase.charCodeAt(k)) k++;
-    if (k === m) {
-      if (!wordEndsAt(t, i + 1 - m) && !isCarryWordAt(t, i + 1)) return i + 1 - m;
-      k = fail[m - 1];
-    }
-  }
-  return -1;
-}
-
-/**
- * `carriesAny`: which signed phrases are in the field on word edges, in signed order. Forgiving: lowered text and lowered phrase.
- * Strict: ALSO the raw text with the phrase as signed, only for a phrase the forgiving pass found (so never looser).
- * COST (amendment 3; no cap, no counter): 2 normalizations of the field (lower + collapse, and collapse of the raw text, the latter
+ * `carriesAny`: which signed phrases are in the field on word edges, in signed order. Forgiving: text and phrase lowered and in NFC
+ * (`foldCarry`). Strict: ALSO in the signed case (NFC too), only for a phrase the forgiving pass found (so never looser).
+ * COST (amendment 3; no cap, no counter): 2 normalizations of the field (lower + NFC + collapse, and NFC + collapse of the raw text, the latter
  * only in strict mode and only when the forgiving pass found something) plus, per phrase, one KMP scan of the collapsed text per
  * pass: about (2 + 2 x phrases) x field length in the worst case, whatever the input (whitespace floods, near-miss phrases,
  * repeated letters, and `İ` all included). Strict re-scans the raw text for phrases the forgiving pass found, so it can take up to about twice as long when phrases are found. Each candidate match whose edge characters are non-ASCII (e.g. `İ`, accented letters) costs more to check than an ASCII edge. Bounding the field (output) size is the harness's job, because `gate.checkStep` holds the gate's ordering lock while it runs.
  */
 function carriedPhrases(text, c) {
   const strict = c.strict === true;
-  const lower = collapseWs(text.toLowerCase());
+  const lower = foldCarry(text);
   let raw = null; // collapsed raw text, built once and only when a strict pass needs it
   const found = [];
   for (const p of c.phrases) {
-    if (!carriesOnEdges(lower, p.toLowerCase())) continue;
+    if (!carriesOnEdges(lower, foldCarry(p))) continue;
     if (strict) {
-      raw ??= collapseWs(text);
-      if (!carriesOnEdges(raw, p)) continue;
+      raw ??= collapseWs(nfcBounded(text));
+      if (!carriesOnEdges(raw, nfcBounded(p))) continue;
     }
     found.push(p);
   }
@@ -1211,7 +1149,7 @@ function runCited(ctx, c) {
     let malformed = false;
     try {
       values = Object.hasOwn(cc, "values") ? cc.values : undefined;
-      malformed = values !== undefined && !isPlainObject(values); // Array.isArray throws on a revoked Proxy
+      malformed = values !== undefined && !isNonArrayObject(values); // Array.isArray throws on a revoked Proxy
     } catch {
       malformed = true;
     }
@@ -1502,7 +1440,7 @@ const RULES = {
   minWords: { fields: { field: FIELD, value: COUNT, strict: STRICT }, run: runCountRule((t) => countWords(t, false), "at-least", (n, v) => n < v) },
   maxLines: { fields: { field: FIELD, value: COUNT }, run: runCountRule(countNonEmptyLines, "at-most", (n, v) => n > v) },
   listItems: { fields: { field: FIELD, value: COUNT }, run: runListItems },
-  maxListItems: { fields: { field: FIELD, value: COUNT_FROM_ZERO }, run: runCountRule(countOuterListItems, "at-most", (n, v) => n > v), example: { check: { id: "bullets", rule: "maxListItems", field: "text", value: 2 }, output: { text: "Jobs:\n- Prune the tree\n  - before the frost\n- Fix the tap" } } },
+  maxListItems: { fields: { field: FIELD, value: COUNT_FROM_ZERO }, run: runCountRule(countOuterListItems, "at-most", (n, v) => n > v), example: { check: { id: "bullets", rule: "maxListItems", field: "text", value: 2 }, output: { text: "Jobs:\n- Prune the tree\n  - before the frost\n- Fix the tap" } }, note: "counts outer list items only; a text with no list counts 0 and is green, so pair it with minListItems 1 when a list is required" },
   minListItems: { fields: { field: FIELD, value: COUNT }, run: runCountRule(countOuterListItems, "at-least", (n, v) => n < v), example: { check: { id: "bullets", rule: "minListItems", field: "text", value: 2 }, output: { text: "Jobs:\n- Prune the tree\n- Fix the tap\n- Turn the compost" } } },
   maxParagraphs: { fields: { field: FIELD, value: COUNT }, run: runMaxParagraphs },
   maxLineWords: { fields: { field: FIELD, value: COUNT }, run: runMaxLineWords },
@@ -1570,7 +1508,7 @@ function mismatchedInputs(ctx) {
     const names = [];
     try {
       const tables = getOpt(ctx, "tables");
-      if (isPlainObject(tables)) {
+      if (isNonArrayObject(tables)) {
         for (const i of ctx.rubric.inputs ?? []) {
           let raw;
           try {
@@ -1603,6 +1541,7 @@ function runCellsFamily(ctx, c) {
   }
   const out = r.gaps.length === 0 ? { gaps: [] } : { gaps: r.gaps };
   if (r.expected) out.expected = r.expected;
+  if (r.matches) out.matches = r.matches;
   return out;
 }
 for (const rule of CELLS_RULES) RULES[rule] = { fields: cellsFields(rule), ops: VOCAB_OPS[rule], signed: true, run: runCellsFamily };
@@ -1659,7 +1598,7 @@ function describeField(name, d) {
   if (d.type === "item-of") return `${name}${d.required ? "" : "?"}: the spec of each entry { kind: ${ITEM_OF_KINDS.map((e) => JSON.stringify(e)).join(" | ")}, ...that kind's own options (no required) }`;
   if (d.type === "bound") return `${name}${d.required ? "" : "?"}: bound (number for number/money, string for date/time)`;
   if (d.type === "explanation") return `${name}?: string (the signer's explanation; never decides)`;
-  let t = d.carryPhrases ? `non-empty list (max ${d.maxItems}) of non-blank phrases, each max ${d.itemMaxLength} chars, starting and ending with a letter or digit, only single ASCII spaces as whitespace, unique ignoring case` : d.exactItems !== undefined ? `list of exactly ${d.exactItems} month names (January to December), each max ${d.itemMaxLength} chars, letters and an optional trailing ".", unique ignoring case` : d.type === "string-list" ? `non-empty list of non-blank strings, each max ${d.itemMaxLength} chars` : d.type === "name" ? `non-blank string, max ${d.maxLength} chars` : d.type === "string" ? `non-blank string, max ${d.maxLength} chars` : d.type;
+  let t = d.carryPhrases ? `non-empty list (max ${d.maxItems}) of non-blank phrases, each max ${d.itemMaxLength} chars, starting and ending with a letter or digit, only single ASCII spaces as whitespace, unique ignoring case, matched in Unicode NFC` : d.exactItems !== undefined ? `list of exactly ${d.exactItems} month names (January to December), each max ${d.itemMaxLength} chars, letters and an optional trailing ".", unique ignoring case` : d.type === "string-list" ? `non-empty list of non-blank strings, each max ${d.itemMaxLength} chars` : d.type === "name" ? `non-blank string, max ${d.maxLength} chars` : d.type === "string" ? `non-blank string, max ${d.maxLength} chars` : d.type;
   if (d.type === "integer" && d.min !== undefined) t = `integer >= ${d.min}${d.max != null ? ` and <= ${d.max}` : ""}`;
   if (d.type === "number") t = "finite number";
   if (d.type === "enum") t = d.enum.map((e) => JSON.stringify(e)).join(" | ");
@@ -1683,7 +1622,7 @@ export function describeRule(rule) {
   const ops = r.ops
     ? `; op is one of: ${Object.entries(r.ops).map(([op, d]) => `${op} (needs ${d.requires.join(", ") || "nothing more"}${d.allows.length ? `; may add ${d.allows.join(", ")}` : ""}${d.claim ? `; claim ${d.claim}` : ""}: ${d.summary})`).join("; ")}`
     : "";
-  return `${rule}({ id, ${fields.join(", ")} })${one}${ops}`;
+  return `${rule}({ id, ${fields.join(", ")} })${one}${ops}${r.note ? `; ${r.note}` : ""}`;
 }
 
 /**
@@ -1758,9 +1697,6 @@ function checkKeys(o, allowed, where) {
   for (const k of Object.keys(o)) if (!allowed.includes(k)) throw fail(`${where}.${k}`, "is not a recognised field");
 }
 
-function isPlainObject(v) {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
-}
 
 /** The `decides` list of a `cited` check (§4.6, §5.2). Every refusal names its path. Driven by the DECIDES descriptor. */
 function checkDecides(d, v, where) {
@@ -1768,7 +1704,7 @@ function checkDecides(d, v, where) {
   if (v.length > d.maxItems) throw fail(where, `must hold at most ${d.maxItems} decides`);
   v.forEach((x, j) => {
     const w = `${where}[${j}]`;
-    if (!isPlainObject(x)) throw fail(w, "must be an object");
+    if (!isNonArrayObject(x)) throw fail(w, "must be an object");
     const isPresence = Object.hasOwn(x, "phrases");
     const shape = isPresence ? d.shapes.presence : d.shapes.value;
     for (const k of Object.keys(x)) {
@@ -1885,7 +1821,7 @@ function chargeSpecs(d, budget, n, where) {
  * The SAME validation serves a field and a list element, so an element's options are validated exactly as a field's.
  */
 function checkItemSpec(d, spec, w, depth, budget, ofMode) {
-  if (!isPlainObject(spec)) throw fail(w, ofMode ? "must be an object (the kind and options of each entry)" : "must be an object (a field spec)");
+  if (!isNonArrayObject(spec)) throw fail(w, ofMode ? "must be an object (the kind and options of each entry)" : "must be an object (a field spec)");
   if (spec.kind === undefined) throw fail(`${w}.kind`, "is required");
   checkValue(d.common.kind, spec.kind, `${w}.kind`);
   const kind = spec.kind;
@@ -1936,7 +1872,7 @@ function checkItemSpec(d, spec, w, depth, budget, ofMode) {
 
 /** `number` `quantity` (RULED #87): `{ unit?, decimal? }`, both validated like a money decide's; a unit must be what the matcher can match. */
 function checkQuantity(fd, x, where) {
-  if (!isPlainObject(x)) throw fail(where, "must be an object { unit?, decimal? }");
+  if (!isNonArrayObject(x)) throw fail(where, "must be an object { unit?, decimal? }");
   for (const k of Object.keys(x)) if (!Object.hasOwn(fd.keys, k)) throw fail(`${where}.${k}`, "is not a recognised quantity option (unit, decimal)");
   for (const [k, f] of Object.entries(fd.keys)) if (x[k] !== undefined) checkValue(f, x[k], `${where}.${k}`);
   if (x.unit === undefined) return;
@@ -1950,7 +1886,7 @@ function checkQuantity(fd, x, where) {
 
 /** `itemShape` `fields` (RULED #83). Every refusal names its path. `depth` = object levels already entered; `budget.n` counts specs across the whole check. */
 function checkItemFields(d, v, where, depth, budget) {
-  if (!isPlainObject(v)) throw fail(where, "must be an object of field name -> field spec");
+  if (!isNonArrayObject(v)) throw fail(where, "must be an object of field name -> field spec");
   const names = Object.keys(v);
   if (names.length < 1) throw fail(where, "must hold at least one field");
   if (names.length > d.maxFields) throw fail(where, `must hold at most ${d.maxFields} fields`);
@@ -1971,7 +1907,7 @@ function checkRequiredWhen(d, v, name, w) {
   const spec = v[name];
   const rw = spec.requiredWhen;
   const at = `${w}.requiredWhen`;
-  if (!isPlainObject(rw)) throw fail(at, "must be an object { field, in, ignoreCase? }");
+  if (!isNonArrayObject(rw)) throw fail(at, "must be an object { field, in, ignoreCase? }");
   if (spec.required === true) throw fail(at, "is refused together with required: true (a field that is always required has nothing conditional; sign one)");
   for (const k of Object.keys(rw)) if (!Object.hasOwn(d.common.requiredWhen.keys, k)) throw fail(`${at}.${k}`, "is not a recognised option of requiredWhen (field, in, ignoreCase)");
   for (const k of ["field", "in"]) if (rw[k] === undefined) throw fail(`${at}.${k}`, `is required for requiredWhen`);
@@ -2017,7 +1953,7 @@ function checkItemRefs(c, where) {
     const seen = new Set();
     c.compare.forEach((e, k) => {
       const w = `${w0}[${k}]`;
-      if (!isPlainObject(e)) throw fail(w, "must be an object { field, op, to }");
+      if (!isNonArrayObject(e)) throw fail(w, "must be an object { field, op, to }");
       for (const key of Object.keys(e)) if (!["field", "op", "to"].includes(key)) throw fail(`${w}.${key}`, "is not a recognised key of a compare entry (field, op, to)");
       for (const key of ["field", "op", "to"]) if (e[key] === undefined) throw fail(`${w}.${key}`, "is required");
       if (typeof e.op !== "string" || !dc.ops.includes(e.op)) throw fail(`${w}.op`, `must be one of ${dc.ops.map((o) => JSON.stringify(o)).join(", ")}`);
@@ -2039,7 +1975,7 @@ function checkItemRefs(c, where) {
     const seen = new Set();
     c.uniqueBy.forEach((e, k) => {
       const w = `${w0}[${k}]`;
-      if (!isPlainObject(e)) throw fail(w, "must be an object { fields, ignoreCase? }");
+      if (!isNonArrayObject(e)) throw fail(w, "must be an object { fields, ignoreCase? }");
       for (const key of Object.keys(e)) if (!Object.hasOwn(du.keys, key)) throw fail(`${w}.${key}`, "is not a recognised key of a uniqueBy entry (fields, ignoreCase)");
       if (e.fields === undefined) throw fail(`${w}.fields`, "is required");
       if (e.ignoreCase !== undefined) checkValue(du.keys.ignoreCase, e.ignoreCase, `${w}.ignoreCase`);
@@ -2260,6 +2196,33 @@ function canonSha(copy) {
 }
 
 /**
+ * The rows a signed `formula` / `formulaAll` check matches on these tables, without a claim (RULED #93). The check's own evaluator.
+ * @param {object} check a signed or drafted `cells` `formula` or `table` `formulaAll` check (not mutated)
+ * @param {Object<string, {header: string[], rows: {rowNumber: number, cells: string[]}[]}>} tables
+ * @param {{name: string, sha256: string}[]} [inputs] the spec's `inputs` (`rubric.inputs`): with it the table must hash to its signed sha256
+ * @returns {{ ok: boolean, rows?: number[], unknown?: number[], bad?: {row: number, column?: string, kind: "unreadable"|"divide-by-zero"}[], value?: number, kind?: string }}
+ * @when Reach for this when you need the answer of a signed formula itself, before or without a worker's claim: to show the person which rows their rule picks while they sign it, or to hand a report writer the true rows. It is the evaluator `checkStep` uses, so the two cannot disagree; to judge a claim use `checkStep`.
+ * @category rubric
+ * @signature formulaRows(check: object, tables: object, inputs?: {name: string, sha256: string}[]) => { ok: boolean, rows?: number[], unknown?: number[], bad?: {row: number, column?: string, kind: "unreadable"|"divide-by-zero"}[], value?: number, kind?: string }
+ * @fails Never throws. `{ ok: false, kind }`: "check-invalid" (not a valid formula or formulaAll check as createRubric would accept it, hostile or unclonable input, or a column the table does not have), "formula-too-large" (the check over this table is estimated above the work limit of 5,000,000 units; decided before any math, nothing partial is returned), "table-invalid" (the table is missing, malformed or over the size caps), "sha-mismatch" (only when `inputs` names the table with another sha256; without `inputs` the hash is not checked). `rows` = rows where the tree is true (every row in range without `where`); `unknown` = rows where it is neither true nor false (a blank or unreadable cell, or a divide by zero, decides it). `bad` = what would make the check red: `{ row, column, kind: "unreadable" }` for each unreadable cell behind an unknown row or in the aggregated column (the check's `unreadable-cell` items), then `{ row, kind: "divide-by-zero" }` for each row whose unknown comes from a zero divisor (its `div-zero` items). Blank cells are never listed, nor a bad value in a branch the other side decides (`or(true, bad)`). `ok` stays true with `bad` items. `value` only with `aggregate`, and absent when `bad` is not empty, when the check would be red `no-values`, or the value is too large to be a number.
+ * @example
+ * import { formulaRows } from "bareguard";
+ * const sheet = { header: ["Spend", "Budget"], rows: [{ rowNumber: 2, cells: ["105", "100"] }, { rowNumber: 3, cells: ["104.99", "100"] }, { rowNumber: 4, cells: ["", "100"] }] };
+ * const over = { op: "gte", left: { col: "Spend" }, right: { op: "plus", args: [{ col: "Budget" }, { op: "percentOf", pct: { percent: 5 }, of: { col: "Budget" } }] } };
+ * formulaRows({ id: "over", rule: "cells", table: "t", claim: "a", op: "formula", where: over }, { t: sheet });
+ * // { ok: true, rows: [2], unknown: [4], bad: [] }
+ */
+export function formulaRows(check, tables, inputs) {
+  let c;
+  try {
+    c = snapshot(check, "check", 0); // createRubric's own copy and limits (read once)
+  } catch {
+    return { ok: false, kind: "check-invalid" };
+  }
+  return formulaRowsOf(c, tables, inputs);
+}
+
+/**
  * The sha256 (hex) of a typed table, over a canonical form of its header and each row's rowNumber and cells. Sign it in `spec.inputs`
  * (`{ name, sha256: tableSha(table) }`): a `cells` / `table` / `diff` check reads only a table that hashes to its signed sha256.
  * @param {{header: string[], rows: {rowNumber: number, cells: string[]}[]}} table
@@ -2465,7 +2428,9 @@ function renderSentence(g, more = 0) {
       const m = g.measured;
       const l = g.limit;
       const num = (v) => typeof v === "number" || typeof v === "string";
-      const meas = num(m) && num(l) ? ` (${m} vs ${l})` : num(m) ? ` (${m})` : "";
+      // a string `measured` is the worker's claim: rendered like an item, so a newline in it never lands raw
+      const show = (v) => (typeof v === "string" ? quoteList([v], true) : v);
+      const meas = num(m) && num(l) ? ` (${show(m)} vs ${show(l)})` : num(m) ? ` (${show(m)})` : "";
       return `${g.id}: ${CELLS_GAP_KINDS[kind]}${meas}${items.length ? `: ${quoteList(items, true)}` : ""}${n > 0 ? ` and ${n} more` : ""}`;
     }
     if (kind === "none-found") {
@@ -2694,6 +2659,8 @@ export async function checkStep(rubric, checkpoint, output, opts) {
   let evidenceTotal = 0;
   const expected = []; // cells/table/diff: the answer bareguard computed (full.expected)
   const matched = []; // carriesAny: one entry per GREEN check (RULED #69; full.matched)
+  const matches = []; // formula / formulaAll: the true and unknown rows (RULED #93; full.matches)
+  let matchRoom = MATCH_ENTRIES;
 
   if (shapeGap !== null) {
     reds.push(mintGap(checkpoint, { id: "happened", rule: "happened" }, shapeGap));
@@ -2711,6 +2678,16 @@ export async function checkStep(rubric, checkpoint, output, opts) {
       }
       if (res.expected) expected.push({ check: c.id, ...res.expected });
       if (res.matched) matched.push(res.matched);
+      if (res.matches) {
+        const entry = { check: c.id };
+        for (const k of ["rows", "unknown"]) {
+          const all = res.matches[k];
+          entry[k] = all.slice(0, matchRoom);
+          matchRoom -= entry[k].length;
+          if (all.length > entry[k].length) entry[`${k}Total`] = all.length;
+        }
+        matches.push(entry);
+      }
       if (res.gap) reds.push(mintGap(checkpoint, c, res.gap));
       else if (res.gaps) for (const g of res.gaps) reds.push(mintGap(checkpoint, c, g)); // sectionWords: one gap per section
       else if (res.fault) faults.push(mintFault(checkpoint, c, res.fault));
@@ -2725,7 +2702,7 @@ export async function checkStep(rubric, checkpoint, output, opts) {
     outputSha,
     gaps: verdict === "red" ? reds : [],
     fault: faults[0] ?? null,
-    full: { gaps: reds, faults, evidence, matched, ...(evidenceTotal > evidence.length ? { evidenceTotal } : {}), ...(expected.length ? { expected } : {}) },
+    full: { gaps: reds, faults, evidence, matched, ...(evidenceTotal > evidence.length ? { evidenceTotal } : {}), ...(expected.length ? { expected } : {}), ...(matches.length ? { matches } : {}) },
     baselines: { ...ctx.baselines }, // plain object out; own "__proto__" etc. survive the spread
     callerItems: { ...ctx.callerItems },
   });

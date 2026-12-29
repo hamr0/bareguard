@@ -310,15 +310,20 @@ test("the worked decimals example runs green through checkStep and a wrong claim
 // (that is where rows gets keyColumn + valueKind number; band without asOf is the required-only form; band with asOf is the date form).
 // For each built check and each column it names, put "1.250,50" in that column and assert: createRubric accepts a `decimals` entry for
 // that column exactly when the run reports a cell unreadable as a number. Date columns (named in dateFormats) are skipped: read as a date.
-// A form createRubric refuses is skipped (e.g. two options that cannot be combined); the last form adds optional fields in order, keeping each that still builds; each op must still build at least one form.
-// The only per-op exceptions are `outputOf` (rows with keyColumn claims keys) and `DATE_OP_FILL` (ops that require dateFormats). Nothing here knows the OPS table of rubric-cells.js.
+// A form createRubric refuses is skipped (e.g. two options that cannot be combined). The last form adds optional fields in order,
+// keeping each that still builds. Each op must still build at least one form.
+// The only per-op exceptions are `outputOf` (rows with keyColumn claims keys) and `DATE_OP_FILL` (ops that require dateFormats).
+// DATE_OP_FILL drops `cell`, so this sweep never builds daysSince's single-`cell` path. Nothing here knows the OPS table of rubric-cells.js.
 const HEADER = ["Val", "Where", "Key", "Group", "A", "B", "Res", "Date"];
 const DATA = [["600", "10", "1", "g1", "6", "2", "8", "2026-10-01"], ["300", "20", "2", "g2", "3", "1", "4", "2026-10-20"], ["50", "30", "3", "g1", "5", "5", "10", "2026-10-31"]];
 const FILL = { // one value per field name; a field not here is left out when optional, and fails the test when required
   column: "Val", keyColumn: "Key", groupColumn: "Group", a: "A", b: "B", result: "Res", fn: "add", n: 1, needle: "300", keyValue: "1", valueKind: "number",
-  where: [{ column: "Where", cmp: "gt", value: 1 }], bands: [{ name: "small", lt: 100 }, { name: "big", gte: 100 }], asOf: "2026-12-01",
+  bands: [{ name: "small", lt: 100 }, { name: "big", gte: 100 }], asOf: "2026-12-01",
   dateFormats: [{ column: "Date", format: "YYYY-MM-DD" }], columns: ["Val"], cell: { column: "Date", row: 2 }, from: { column: "Date", row: 2 }, to: { column: "Date", row: 3 }, exceptKeys: ["1"],
 };
+// Every numeric cmp, written out here: a list read from the module would shrink along with the bug it should catch.
+// Each value matches at least one row of DATA (Where is 10, 20, 30): with no matching row the column under test is never read.
+const WHERES = [["gt", { value: 1 }], ["gte", { value: 1 }], ["lt", { value: 40 }], ["lte", { value: 40 }], ["eq", { value: 10 }], ["between", { lo: 1, hi: 40 }]].map(([cmp, operands]) => [{ column: "Where", cmp, ...operands }]);
 // An op that requires dateFormats reads `column` as a date: it gets the Date column, and no single `cell` (daysSince refuses `where` next to one).
 const DATE_OP_FILL = { column: "Date", cell: undefined };
 const SKIP_OPT = new Set(["range"]); // range only narrows the rows, not which cells are read as numbers
@@ -330,9 +335,9 @@ const builds = (check, names) => { try { createRubric({ schema: 1, goal: "g", in
 const tablesOf = (check) => (check.rule === "diff" ? [check.before, check.after] : [check.table]);
 
 /** The checks to build for one op: required only, required + each single optional field, and required + every optional field that still builds, added in order. */
-function formsOf(rule, op, d) {
+function formsOf(rule, op, d, where) {
   const base = rule === "diff" ? { before: "t", after: "t2", keyColumn: "Key" } : { table: "t" };
-  const fill = { ...FILL, ...(d.requires.includes("dateFormats") ? DATE_OP_FILL : {}) };
+  const fill = { ...FILL, where, ...(d.requires.includes("dateFormats") ? DATE_OP_FILL : {}) };
   const withFields = (names) => Object.fromEntries(names.filter((f) => fill[f] !== undefined).map((f) => [f, fill[f]]));
   const missing = d.requires.filter((f) => fill[f] === undefined);
   assert.deepEqual(missing, [], `${rule}.${op}: required fields with no value in FILL`);
@@ -347,8 +352,15 @@ test("every op of cells, table and diff: a column is accepted in `decimals` if a
   let pairs = 0;
   for (const rule of ["cells", "table", "diff"]) {
     for (const [op, d] of Object.entries(rubricVocabulary.rules[rule].ops)) {
+      // formula ops take a tree, not this file's condition lists: their reads (and `unreadable-cell`) are pinned in rubric-formula.test.js
+      if (op === "formula" || op === "formulaAll") continue;
       let opBuilt = 0, opAccepted = 0, opPairs = 0;
-      for (const check of formsOf(rule, op, d)) {
+      const checks = (d.allows.includes("where") ? WHERES : WHERES.slice(0, 1)).flatMap((where) => {
+        const forms = formsOf(rule, op, d, where);
+        if (d.allows.includes("where")) assert.ok(forms.some((c) => c.where && builds(c, tablesOf(c))), `${rule}.${op}: no form builds with where cmp ${where[0].cmp}`);
+        return forms;
+      });
+      for (const check of checks) {
         const dateCols = new Set((check.dateFormats ?? []).map((e) => e.column));
         const names = tablesOf(check);
         if (builds(check, names)) opBuilt++;

@@ -22,8 +22,8 @@ const tableCheck = (extra = {}) => ({ id: "n", rule: "table", table: "t", op: "n
 test("golden: checkStep over every cells / table / diff example (plain, tampered, missing, ragged) equals the pre-#82 results, fault.inputs aside", async () => {
   const golden = JSON.parse(fs.readFileSync(new URL("./fixtures/cells-golden.json", import.meta.url), "utf8"));
   const now = await computeGolden(api);
-  // ops added after #82 (cells rowCount, table noEmptyRows: ruling #92) have no pre-#82 result; they are pinned by the next test
-  const oldKeys = Object.keys(now).filter((k) => !/^(cells\.rowCount|table\.noEmptyRows)\./.test(k));
+  // ops added after #82 (cells rowCount, table noEmptyRows: ruling #92; formula, formulaAll: ruling #93) have no pre-#82 result
+  const oldKeys = Object.keys(now).filter((k) => !/^(cells\.rowCount|table\.noEmptyRows|cells\.formula|table\.formulaAll)\./.test(k));
   assert.deepEqual(oldKeys, Object.keys(golden));
   assert.equal(Object.keys(golden).length, 136);
   let mismatchFaults = 0;

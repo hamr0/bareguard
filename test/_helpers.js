@@ -94,3 +94,30 @@ export function openAreas(cfg = {}) {
   }
   return cfg;
 }
+
+/**
+ * How much string reading `fn` (synchronous) does: one unit per charCodeAt / codePointAt, and for indexOf / startsWith the units a
+ * search must look at (the distance it moved plus the needle). Deterministic, so a cost test does not depend on the machine's speed.
+ * @param {() => void} fn
+ * @returns {{calls: number, units: number}}
+ */
+export function countStringWork(fn) {
+  const P = String.prototype;
+  const { charCodeAt, codePointAt, indexOf, startsWith } = P;
+  let calls = 0;
+  let units = 0;
+  P.charCodeAt = function (i) { calls++; units++; return charCodeAt.call(this, i); };
+  P.codePointAt = function (i) { calls++; units++; return codePointAt.call(this, i); };
+  P.indexOf = function (needle, from = 0) {
+    const r = indexOf.call(this, needle, from);
+    calls++; units += Math.max(0, (r === -1 ? this.length : r) - from) + needle.length;
+    return r;
+  };
+  P.startsWith = function (needle, from) { calls++; units += needle.length; return startsWith.call(this, needle, from); };
+  try {
+    fn();
+  } finally {
+    Object.assign(P, { charCodeAt, codePointAt, indexOf, startsWith });
+  }
+  return { calls, units };
+}

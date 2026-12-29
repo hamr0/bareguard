@@ -367,6 +367,14 @@ test("groundedLiterals never throws on a hostile check: getters, Proxies, inheri
   assert.equal(({}).where, undefined);
 });
 
+test("groundedLiterals: a tree `where` on a non-formula op is missing, never silently unread", () => {
+  const where = { op: "gt", left: { col: "A" }, right: { num: 999 } };
+  for (const op of ["countIf", "sum", "rows", undefined]) {
+    assert.deepEqual(gl({ op, where }, "count the rows"), { ok: false, missing: [{ path: "where", kind: "invalid", value: "unreadable" }] }, String(op));
+    assert.equal(gl({ op, where }, "rows over 999").ok, false, "saying the number does not ground a tree this op cannot hold");
+  }
+});
+
 test("groundedLiterals: a fresh result each call; the check is never mutated (a deep-frozen one works)", () => {
   const check = Object.freeze(cell({ where: Object.freeze([Object.freeze({ column: "A", cmp: "gt", value: 5 })]) }));
   const a = gl(check, "x");

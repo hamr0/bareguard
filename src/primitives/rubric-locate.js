@@ -348,6 +348,24 @@ function dateLangReader(d) {
   return { read, starts: (c) => isDigit(c) || c === 45 || (monthFirst && isLetter(c)), quick, prefixes: false };
 }
 
+/**
+ * Every date written in an already-normalized `text` in the #68 forms of `lang` (and ISO), for `groundedLiterals` on a formula
+ * (RULED #93): `[{ iso, start, end }]`. A malformed token (an ordinal, an unreal day) is skipped. Same reader as a `date` decide.
+ */
+export function datesWritten(text, lang) {
+  const out = [];
+  const rd = dateLangReader({ lang });
+  for (let i = 0; rd !== null && i < text.length; ) {
+    if (!rd.starts(text.charCodeAt(i))) { i++; continue; }
+    const skip = rd.quick(text, i);
+    if (skip !== -1) { i = skip; continue; }
+    const r = rd.read(text, i);
+    if (r.tok !== undefined && !r.tok.mal) out.push({ iso: r.tok.value, start: r.tok.vs, end: r.tok.ve });
+    i = r.end > i ? r.end : i + 1;
+  }
+  return out;
+}
+
 // --- time ---------------------------------------------------------------------
 
 /**
@@ -999,7 +1017,8 @@ function normalizeUntil(s) {
 /**
  * A presence decide. ALL-of by default (red `phrase-missing`, the first missing phrase); `any: true` is green when at least one
  * phrase is there (red `none-found`, no phrase in it; RULED #79). `edges: true` finds each phrase with carriesAny's word-edge matcher
- * (one linear KMP scan per phrase, no RegExp from signed input), else a case-insensitive substring. A found phrase's evidence span is
+ * (one linear KMP scan per phrase, no RegExp from signed input), else a case-insensitive substring. Either way characters are compared
+ * as stored: no NFC here, unlike `carriesAny` (RULED #94). A found phrase's evidence span is
  * its FIRST occurrence by the same matcher, mapped back to `text` when lower-casing changed its length (U+0130).
  */
 function evalPresence(decide, text, sp) {

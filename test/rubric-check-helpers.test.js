@@ -28,7 +28,15 @@ function colPaths(check) {
     if (v === undefined) continue;
     if (at === "self" && typeof v === "string") out.push({ field: k, get: () => check[k], set: (x) => { check[k] = x; } });
     else if (at === "self.column") out.push({ field: `${k}.column`, get: () => check[k].column, set: (x) => { check[k].column = x; } });
-    else if (at === "each.column") v.forEach((e, i) => out.push({ field: `${k}[${i}].column`, get: () => check[k][i].column, set: (x) => { check[k][i].column = x; } }));
+    else if (k === "where" && !Array.isArray(v)) { // a formula tree (ruling #93)
+      const walk = (node, path) => {
+        for (const [key, child] of Object.entries(node)) {
+          if ((key === "col" || key === "column") && typeof child === "string") out.push({ field: `${path}.${key}`, get: () => node[key], set: (x) => { node[key] = x; } });
+          else if (child !== null && typeof child === "object") walk(child, Array.isArray(node) ? `${path}[${key}]` : `${path}.${key}`);
+        }
+      };
+      walk(v, k);
+    } else if (at === "each.column") v.forEach((e, i) => out.push({ field: `${k}[${i}].column`, get: () => check[k][i].column, set: (x) => { check[k][i].column = x; } }));
   }
   return out;
 }
@@ -36,12 +44,12 @@ function colPaths(check) {
 // ---- 11.1 columnAt and cmps -----------------------------------------------------------------------------------
 
 // every string-ish field that is NOT a column: a VALUE or a name (the explicit decision list: a new field must be added to one side or the other)
-const NOT_A_COLUMN = new Set(["table", "claim", "before", "after", "op", "range", "tolerance", "allowEmpty", "needle", "keyValue", "valueKind", "n", "order", "ties", "fn", "bands", "asOf", "exceptKeys"]);
+const NOT_A_COLUMN = new Set(["table", "claim", "before", "after", "op", "range", "tolerance", "allowEmpty", "needle", "keyValue", "valueKind", "n", "order", "ties", "fn", "bands", "asOf", "exceptKeys", "lang"]);
 
 test("columnAt: every marked field is documented, and every FIELD_DOCS field is marked or on the explicit not-a-column list", () => {
   for (const k of Object.keys(COLUMN_FIELDS)) assert.ok(Object.hasOwn(FIELD_DOCS, k), `${k} is marked but undocumented`);
   for (const k of Object.keys(FIELD_DOCS)) assert.ok(Object.hasOwn(COLUMN_FIELDS, k) !== NOT_A_COLUMN.has(k), `${k} must be exactly one of: marked columnAt, on the not-a-column list`);
-  const expected = { column: "self", keyColumn: "self", groupColumn: "self", result: "self", a: "self", b: "self", from: "self.column", to: "self.column", cell: "self.column", where: "each.column", dateFormats: "each.column", decimals: "each.column", columns: "each" };
+  const expected = { column: "self", keyColumn: "self", groupColumn: "self", result: "self", a: "self", b: "self", from: "self.column", to: "self.column", cell: "self.column", where: "each.column", aggregate: "self.column", percentColumns: "each.column", dateFormats: "each.column", decimals: "each.column", columns: "each" };
   assert.deepEqual({ ...COLUMN_FIELDS }, expected);
   // the vocabulary carries it on every rule that has the field, and ONLY on those fields
   for (const rule of ["cells", "table", "diff"]) {
@@ -137,6 +145,7 @@ const CLAIM_PROSE = {
   daysBetween: "{ value: integer }", rowCount: "{ value: integer }",
   daysSince: '{ value: integer } with `cell`; { days: { "<rowNumber>": integer } } with `column` (exactly one of cell, column)',
   earliest: "{ value: date in the column's signed format }", latest: "{ value: date in the column's signed format }",
+  formula: "{ value: number } with `aggregate`; { rows: integer[] } with no `aggregate`", // added by ruling #93
 };
 
 test("the vocabulary's claim prose is byte-identical to the strings written before the structured table", () => {
@@ -153,7 +162,7 @@ test("the vocabulary's claim prose is byte-identical to the strings written befo
 const cellsExamples = examples.filter((e) => e.rule === "cells");
 
 test("claimSchema: every cells op example's claim validates, and the claim keys are exactly the structured table's", () => {
-  assert.equal(cellsExamples.length, 24);
+  assert.equal(cellsExamples.length, 25);
   for (const { op, check, output } of cellsExamples) {
     const s = claimSchema(check);
     assert.ok(s, op);
@@ -318,6 +327,7 @@ test("checkSchema: every vocabulary field of the rules is a property; column enu
     assert.equal(s.additionalProperties, false);
     const want = new Set(["id", "rule"]);
     for (const r of rules) for (const k of Object.keys(V.rules[r].fields)) want.add(k);
+    for (const k of ["aggregate", "percentColumns", "lang"]) want.delete(k); // formula only (`formula: true`, rubric-formula.test.js)
     assert.deepEqual(new Set(Object.keys(s.properties)), want, rules.join("+"));
     assert.deepEqual(s.properties.table.enum, ["t"]);
     assert.deepEqual(s.properties.rule.enum, rules);
@@ -340,7 +350,7 @@ test("checkSchema: every vocabulary field of the rules is a property; column enu
   }
   const cellsOps = Object.keys(V.rules.cells.ops);
   const tableOps = Object.keys(V.rules.table.ops);
-  assert.deepEqual(checkSchema({ rules: ["cells", "table"], columns: HEADER, tables: ["t"] }).properties.op.enum, [...new Set([...cellsOps, ...tableOps])]); // rowCount is in both rules: one enum entry
+  assert.deepEqual(checkSchema({ rules: ["cells", "table"], columns: HEADER, tables: ["t"] }).properties.op.enum, [...new Set([...cellsOps, ...tableOps])].filter((o) => o !== "formula" && o !== "formulaAll")); // rowCount is in both rules: one enum entry
   assert.ok(!JSON.stringify(checkSchema({ rules: ["cells", "table"], columns: HEADER, tables: ["t"] })).includes("oneOf"));
 });
 
@@ -367,8 +377,9 @@ test("checkSchema: every op's worked example validates under the schema AND crea
   for (const rule of ["cells", "table"]) {
     for (const rules of [[rule], ["cells", "table"]]) {
       const s = checkSchema({ rules, columns: HEADER, tables: ["t"] });
+      const withTree = checkSchema({ rules, columns: HEADER, tables: ["t"], formula: true }); // the formula ops are offered only when asked
       for (const e of examples.filter((x) => x.rule === rule)) {
-        assert.deepEqual(validate(s, e.check), [], `${rules.join("+")} ${e.op}`);
+        assert.deepEqual(validate(/^formula/.test(e.op) ? withTree : s, e.check), [], `${rules.join("+")} ${e.op}`);
         createRubric(specOf([e.check])); // accepted
       }
     }
@@ -656,7 +667,7 @@ test("claimSchema: every op example's box has required keys, or an anyOf of requ
     }
     assert.ok(s.required !== undefined || (Array.isArray(s.anyOf) && s.anyOf.every((a) => Array.isArray(a.required))), `${e.op}: required or anyOf of required`);
   }
-  assert.equal(cellsExamples.length, 24);
+  assert.equal(cellsExamples.length, 25);
 });
 
 // The documented keyword lists (claimSchema JSDoc, cells-prd 11.5): a caller with a strict structured-output provider reads them.

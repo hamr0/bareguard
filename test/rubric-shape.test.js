@@ -472,6 +472,12 @@ test("minListItems: AT / UNDER / OVER (3 / 2 / 4); red under carries measured, l
   assert.deepEqual(g, { key: "cp:k", checkpoint: "cp", check: "minListItems", id: "k", field: "text", kind: "under", measured: 2, limit: 3, direction: "at-least" });
 });
 
+test("maxListItems: the vocabulary description says a text with no list is green and names minListItems", () => {
+  const d = rubricVocabulary.rules.maxListItems.description;
+  assert.match(d, /no list counts 0 and is green/);
+  assert.match(d, /minListItems 1/);
+});
+
 test("maxListItems: value 0 = no bullets; zero items is green under any max; minListItems 1 with no list is red under measured 0", async () => {
   assert.equal((await one("maxListItems", { value: 0 }, "Just prose, no list here.")).verdict, "green");
   const g = gap(await one("maxListItems", { value: 0 }, "Prose\n- lone bullet"));

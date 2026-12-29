@@ -1,12 +1,12 @@
 ---
 type: product
-title: "cells — a signed rubric check computed over caller-given table rows (released in 0.26.0; §13 unreleased)"
-status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) built, unreleased, no version picked
+title: "cells — a signed rubric check computed over caller-given table rows (released in 0.26.0; §14 released in 0.45.0)"
+status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) released in 0.44.0; §14 (ruling #93) released in 0.45.0
 ---
 
 # cells — spec
 
-Status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) built, unreleased, no version picked (hamr's pick). POC done (2026-10-22), defaults ruled, build details settled in §10.
+Status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) released in 0.44.0; §14 (ruling #93) released in 0.45.0. POC done (2026-10-22), defaults ruled, build details settled in §10.
 Parent spec: [rubric-prd.md](rubric-prd.md) (laws §2, vocabulary §4). Ruling: #67 in rubric-prd.md §12.
 
 ## 0. In one paragraph
@@ -95,7 +95,7 @@ fwdloop asked for a rubric check computed over table cells.
 
 The caller owns file parsing (CSV/xlsx, quotes, "1,200.50", header names) and hands typed rows: each
 cell a string, each row carrying `rowNumber` (2-based, sheet-style). bareguard gets typed rows plus the
-signed check. No model, no user regex, no free formula language. Since bareguard now reads numbers and
+signed check. No model, no user regex, no free formula language (except the signed formula tree of §14, ruling #93). Since bareguard now reads numbers and
 dates out of those strings (Law 11, §2), that reading is SemVer surface.
 
 ## 4. Op list (closed; built as listed, §10)
@@ -112,7 +112,7 @@ dates out of those strings (Law 11, §2), that reading is SemVer surface.
    is a SIGNED fixed date, never the real clock; `earliest`, `latest`; conditions before / after /
    between. Out: business days (they need a holiday calendar).
 4. **Conditions.** Number `>` `>=` `<` `<=` `=` and between; text equals exactly (no wildcards); empty /
-   notEmpty; AND only, no OR.
+   notEmpty; AND only, no OR (except the signed formula tree of §14, ruling #93, which has `and` / `or` / `not`).
 5. **Shape checks** (`table`). `allNumbers`, `allDates`, `noEmpty`, `noDuplicates`, `rowCount`, `noEmptyRows` (§13).
 6. **Write side, before table vs after table** (`diff`, signed key column). `onlyColumnsChanged`,
    `rowsAdded` / `rowsDeleted` exactly N, a column matches a row-math rule, untouched cells
@@ -270,7 +270,7 @@ Runs ONLY the `rule: "table"` checks of one checkpoint over `tables`, with no st
 
 Test plan: parity: for every `table` op example, `runTableChecks` verdict/gaps equal the matching check inside `checkStep(.., { done: true }, { tables })`; unchanged `checkStep` outputs (golden: a snapshot of today's results over the example specs stays byte-identical); a mutation of the sha lock must go red; oversize and ragged tables become `stopped` / red `table-too-large` per check, never a throw; a throwing `tables` getter is a per-check `stopped`; `__proto__` table name; result frozen, fresh per call; a checkpoint with zero table checks returns `[]`; `TypeError` only for the two programmer errors.
 
-### 11.4 `checkSchema({ rules, columns, tables })`: the JSON schema of ONE check
+### 11.4 `checkSchema({ rules, columns, tables })`: the JSON schema of ONE check (opt-in `formula: true`: §14.5)
 
 It EMITS a JSON Schema for a structured-output provider (like Pydantic's `model_json_schema()` or `zod-to-json-schema`); it never validates anything against one.
 
@@ -426,7 +426,7 @@ Not read as a number, so no style: `count`, `countEmpty`, `duplicates`, `groupTo
 
 A fix of a fake green, found by bareloop in testing (hamr, 2026-12-06). `found` treated a cell it could not read as "not that number", so on a comma column without `decimals` the needle `99.90` with claim `false` was green. Now `found` with `valueKind: "number"` follows the other number ops: a blank cell is skipped; a non-blank cell that does not read is `unreadable-cell` (items `<row>:<column>`), red even when the needle is found elsewhere (like `sum` and `uniqueCount`). Every row is scanned, so every unreadable cell is reported. `valueKind: "text"` is unchanged.
 
-## 13. Row count claim and empty-row check (RULED #92, 2026-12-08; unreleased, no version picked)
+## 13. Row count claim and empty-row check (RULED #92, 2026-12-08; released in 0.44.0)
 
 Ruling #92 (rubric-prd.md §12), hamr; shape confirmed by fwdloop. fwdloop's step answers "how many rows", but `cells` `count` needs a column and skips blank cells, so an honest row count goes red: table `Id,Name` / `,x` / `2,y`, `count` on `Id` with claim `{ value: 2 }` is red. Two new opt-in ops (a check that does not sign them keeps its `rubricSha` and every verdict).
 
@@ -445,3 +445,58 @@ An input is ONE table. A file holding several tables split by a blank line is ga
 ### 13.4 Refused at `createRubric`
 
 Neither op reads a number, so `decimals` on either is "is not a recognised field" (12.4). `rowCount` under `cells` takes no `column`.
+
+## 14. Signed formula tree (RULED #93, 2026-12-29; released in 0.45.0)
+
+Ruling #93 (rubric-prd.md §12), hamr; requested by bareloop, shape settled with bareloop, their test 2 passed. A rule such as "Spend at least 5% over its Budget" or "Hinges or Washers under half the reorder level" cannot be signed with fixed ops and AND-only conditions. A closed, typed TREE can. This overrides §3 ("no free formula language") and §4 ("AND only, no OR") for these two ops only. It is not a language: there is no parser, no text, no user code, a closed list of node shapes, signed by the person, and bareguard stays a deterministic checker (it recomputes over caller-given typed rows and compares; it never runs a model and never guesses). Every other op, its `rubricSha` and every verdict are unchanged.
+
+### 14.1 The two ops
+
+`cells` `formula`: `{ id, rule: "cells", table, claim, op: "formula", where?, aggregate?, range?, dateFormats?, decimals?, percentColumns?, tolerance?, lang? }`
+
+- `where` is one boolean node (14.2). It is required unless `aggregate` is present. With an aggregate and no `where`, every row in `range` counts.
+- `aggregate` is `{ fn: "count" | "sum" | "average" | "min" | "max", column? }`. `column` is required except for `count`. `count` with no column counts matching ROWS (blank cells do not matter, as `rowCount`, ruling #92); with a column it counts that column's non-blank cells among the matching rows (today's `count`).
+- Claim without `aggregate`: `{ rows: integer[] }`, the exact set (red `rows-missing`, `rows-extra`, `rows-duplicated`, as `op: "rows"`). With `aggregate`: `{ value: number }`. A claim carrying both `rows` and `value` is red `claim-malformed`.
+- `tolerance` (default 0.005, the existing money tolerance, with today's 1e-9 float slack) applies to the value claim of sum / average / min / max. `count` is exact and row sets are exact: `tolerance` is refused without such an aggregate. Row conditions are always exact.
+
+`table` `formulaAll`: `{ id, rule: "table", table, op: "formulaAll", where, range?, allowEmpty?, dateFormats?, decimals?, percentColumns?, lang? }`. The tree must be true on every row in range. Red `formula-failed` lists the failing row numbers (row numbers only, never cell text). A table with no rows in range is green.
+
+### 14.2 Nodes (closed list)
+
+- Leaves: `{ col: "Spend" }`; `{ num: 20 }` (finite JS number); `{ percent: 5 }`; `{ date: "2026-12-01" }` (ISO, a real calendar day); `{ agg: "count"|"sum"|"average"|"min"|"max", column? }` (the whole table, or the check's `range`; no `where` inside, no nesting; computed once; exact; blanks skipped; `column` follows the `aggregate` rule).
+- Math, exactly 2 args: `{ op: "plus"|"minus"|"times"|"divide", args: [a, b] }`; `{ op: "percentOf", pct: { percent: N }, of: <number node> }`; `{ op: "daysBetween", from: <date node>, to: <date node> }` (whole days, `to` minus `from`).
+- Compare: `{ op: "gt"|"gte"|"lt"|"lte"|"eq", left, right }`, both numbers or both dates.
+- Text: `{ op: "equals", col, text }` (exact and case-sensitive, as today's `equals`); `{ op: "containsPhrase", col, phrase }` (1-100 characters, words joined by ONE space, matched at word edges ignoring case, in Unicode NFC (ruling #94), by the `carriesAny` matcher; the phrase starts and ends with a letter or digit, the `carriesAny` phrase rule, so a phrase ending in a decomposed accent is refused: type it composed); `{ op: "isEmpty", col }`.
+- Logic: `{ op: "and"|"or", args: [2 to 16] }`; `{ op: "not", arg }`.
+
+Types are checked at `createRubric`. The top node is boolean. A column is a DATE column when the check signs a `dateFormats` entry for it, else a number column; dates never mix with numbers. A `{ percent }` leaf is allowed only as `pct` of `percentOf`, or as one side of a compare whose other side is `{ col }` of a column listed in `percentColumns`.
+
+`percentColumns: [{ column, as: "fraction" | "points" }]` says how a percent column is written (0.15 is `fraction`, 15 is `points`), one entry per column, at most 50 (as `decimals`). Every entry must be used by such a compare. `decimals` and `dateFormats` apply to the columns the tree reads as numbers and dates; every entry must be used.
+
+Caps: at most 64 nodes and depth 8 (the root is depth 1; every object node counts, `pct` included), 2 to 16 args per `and` / `or`. A bad tree is refused with `e.path` like `where.args[1].left`. Every column named is checked against the header at run time (unknown = `stopped` `check-invalid`).
+
+### 14.3 Evaluation
+
+- EXACT math. Every number cell goes through the exact-decimal grammar (`rubric-decimal.js`, the `"."` and `","` styles of §2 and §12), and the math is exact fractions (BigInt numerator and denominator); compares are exact. A literal is the shortest decimal form of its JS number. A cell whose number has more than 400 digits is unreadable.
+- THREE-VALUED. A blank or unreadable cell, or a divide by zero (a zero divisor, whatever the other side is), makes a comparison UNKNOWN. `not(unknown)` is unknown; `and` / `or` are Kleene (false AND unknown = false, true OR unknown = true). `isEmpty` is never unknown; `equals` and `containsPhrase` on a blank cell are unknown. A row matches only when the tree is TRUE.
+- An `{ agg }` leaf over no values: `sum` and `count` are 0; `average`, `min`, `max` are UNKNOWN (a blank cause). An unreadable cell in the aggregate column makes the leaf UNKNOWN (an unreadable cause). `min` / `max` are numbers only.
+- The top-level `aggregate`: `sum` and `count` over no rows are 0; `average`, `min`, `max` over no values are red `no-values`; an unreadable cell in the column, on a matching row, is red `unreadable-cell` (as `sum` today). Blank cells are skipped.
+- BAD and deciding is RED; BLANK is quiet. An unreadable cell or a divide by zero is BAD. When it is behind a row's UNKNOWN result it makes the check red, as an unreadable cell in a `where` condition does (§2): `unreadable-cell` (items `row:column`; for an `{ agg }` leaf, the unreadable cells of the aggregated column) and `div-zero` (items = row numbers, the `rowMath` word). This holds for every claim, with or without `aggregate`, and for `formulaAll`. A BAD value in a branch the other side decides (`or(true, bad)`, `and(false, bad)`) is harmless. A blank is never listed.
+- `formula`: an unknown row does not match; it is reported in the marks (14.4). A row unknown only because of blanks is not red.
+- `formulaAll`: a FALSE row is red. An UNKNOWN row is red unless `allowEmpty: true` AND every cause of the unknown is a blank cell (or an aggregate with no values); an unreadable cell or a divide by zero among the causes is always red. A row that is TRUE is green. `formula-failed` lists every failing row; `unreadable-cell` / `div-zero` say why for the BAD ones.
+- `stopped` as today: table missing or invalid, sha mismatch, a check invalid at run time.
+- WORK LIMIT (ruling #93 amendment). Before any math the check is estimated, in units of about one simple node on one row, from the rows in range, the tree and the cell lengths; never a clock. Each row pays 1 per node plus 1 per 100 digits that node can hold; each column read as a number or date, and each distinct aggregate (`fn` + `column`), pays once over the rows (more per character inside an aggregate); `containsPhrase` pays for its column's text, and combining marks in it are charged extra. Above 5,000,000 units: red `formula-too-large` with `measured` and `limit`, no marks, nothing partial. `checkTables` does not estimate work; `formulaRows` and `runTableChecks` (for `formulaAll`) do. Each distinct aggregate is computed once and each cell read or folded once per row and column.
+
+### 14.4 Marks
+
+`StepResult.full.matches = [{ check, rows: [...], unknown: [...], rowsTotal?, unknownTotal? }]`, one entry per formula check that evaluated (`rows` = rows where the tree is TRUE, or every row in range with no `where`; `unknown` = rows where it is unknown), present on green and red, absent when there is none. At most 100,000 row numbers over the whole call; a cut list carries `rowsTotal` / `unknownTotal`. Never in `gaps`, the audit or the humanChannel; never cell text.
+
+### 14.5 Helpers
+
+- `formulaRows(check, tables, inputs?)`: pure, never throws, the SAME evaluator as the check. `{ ok: true, rows, unknown, bad, value? }`. `bad` is the typed form of the red items: `{ row, column, kind: "unreadable" }` and `{ row, kind: "divide-by-zero" }`. `value` only with an aggregate, omitted when `bad` is not empty or the check would be red `no-values`; `ok` stays true or `{ ok: false, kind: "table-invalid" | "sha-mismatch" | "check-invalid" | "formula-too-large" }`. `inputs` is the spec's `inputs` list: with it, a table that does not hash to its signed sha256 is `sha-mismatch`; without it the hash is not checked. A table over the size caps is `table-invalid`.
+- `groundedLiterals(check, text, words?)` walks a formula tree. Every `{ num }`, `{ date }`, `{ percent }`, `text` and `phrase` must be in the person's words (text and phrase at word edges ignoring case; kind `"text"`; a phrase is looked for in Unicode NFC, `equals` text and number words as stored, ruling #94). Formula trees only: a number written with `%` grounds only a `{ percent }` leaf, and a `{ percent }` leaf is grounded only by a `%` form (or a word entry). `words` is the CALLER's number words, `[{ word: "half", percent: 50 }, { word: "twice", num: 2 }]`: an entry grounds only in its role (a percent entry only a `{ percent }` leaf, a num entry only a direct argument of `times`), and the word must be in the text at word edges; bareguard keeps no word table. Dates as written ("1 December 2026") ground only when the check signs `lang` (en de fr es it pt nl, the #68 month tables and date forms); a written date's digits are then not bare numbers. Absent `lang` = ISO only. The literals of other checks are read exactly as before. `equals` text GROUNDS ignoring case but MATCHES exactly, so a case mismatch gives `{ rows: [] }`: show the rows to the person.
+- `checkSchema` offers the tree only with the opt-in arg `formula: true`: the ops `formula` / `formulaAll`, their fields, `where` as `anyOf` the condition list or one node, and `$defs` / `$ref` (it cannot express types, depth or node count; `createRubric` checks those). Absent or `false` the output is byte-identical to 0.44.0, so a caller whose provider rejects `$defs` or recursion is unaffected. `rubricVocabulary` lists the two ops either way, so a caller that builds a prompt or accepts ops from the vocabulary must take the op list from the schema's `op` enum.
+
+### 14.6 SemVer surface (0.45.0)
+
+The ops `cells.formula` and `table.formulaAll`; the check fields `where` (tree form), `aggregate`, `percentColumns`, `lang` and their keys; the node shapes and `op` names of 14.2; the caps (64, 8, 2-16, 400 digits, 50 `percentColumns`); the unknown rules of 14.3; the work limit of 5,000,000 units; the gap kinds `formula-failed` and `formula-too-large`; `full.matches` and its keys; `formulaRows` and its result shape; the third argument of `groundedLiterals` and the missing kinds `percent` and `text`; the `checkSchema` argument `formula` and the `$defs` form it emits.

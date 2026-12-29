@@ -24,3 +24,11 @@ export function isPlainObject(v) {
   const proto = Object.getPrototypeOf(v);
   return proto === Object.prototype || proto === null;
 }
+
+/**
+ * True for any non-null object that is not an array. Looser than `isPlainObject` (a `Map` or `Date` passes): the rubric readers'
+ * test for "this node or entry has fields". Throws on a revoked Proxy, as `Array.isArray` does.
+ * @param {*} v value to check
+ * @returns {boolean}
+ */
+export const isNonArrayObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);

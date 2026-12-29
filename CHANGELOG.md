@@ -3,6 +3,49 @@
 All notable changes to bareguard are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
 
+## [0.45.0] - 2026-12-29
+
+**Upgrade note:** `rubricVocabulary` now lists the ops `formula` and `formulaAll`, while `checkSchema` offers them only with `formula: true`. A consumer that builds an AI prompt from the vocabulary, or accepts ops from it, will offer or accept formula checks after a plain upgrade. Read the allowed ops from the `op` enum of `checkSchema`. Some existing verdicts can also change (see Changed).
+
+### Added
+
+- **Signed formula checks: `cells` op `formula` and `table` op `formulaAll` (ruling #93).** For a rule the fixed ops cannot say, such as math between columns, percents, dates or and/or/not. `where` is one boolean tree of closed node shapes, signed and type-checked at `createRubric`: values `col`, `num`, `percent`, `date`, `agg`; math `plus` `minus` `times` `divide` `percentOf` `daysBetween`; compares `gt` `gte` `lt` `lte` `eq`; text `equals` `containsPhrase` `isEmpty`; logic `and` `or` `not`. There is no parser and no user code. `formula` takes a claim `{ rows }`, or `{ value }` with `aggregate: { fn: "count" | "sum" | "average" | "min" | "max", column? }`; `formulaAll` needs the tree to be true on every row. The math is exact fractions.
+- **Formula caps:** at most 64 nodes and depth 8, 2 to 16 args per `and` / `or`, at most 50 `percentColumns` entries; a number cell of more than 400 digits is unreadable.
+- **Three-valued rule.** A blank or unreadable cell, or a divide by zero, is UNKNOWN (not true, not false). An unreadable cell or a divide by zero that decides a row is red in both ops; one in a branch the other side already decides is harmless. A blank is quiet in `formula` and red in `formulaAll` unless `allowEmpty: true`.
+- **Formula reds:** `rows-missing` / `rows-extra` / `rows-duplicated` or `value-mismatch` (`formula`), `formula-failed` with row numbers only (`formulaAll`), `unreadable-cell`, `div-zero`, `no-values` (an `average` / `min` / `max` claim over no values), `claim-malformed` and `formula-too-large`.
+- **Work limit on formula checks.** Before any math the check is estimated from the rows in range, the tree and the cell lengths (never a clock). Above 5,000,000 units it is red `formula-too-large` with `measured` and `limit`, and `formulaRows` returns `{ ok: false, kind: "formula-too-large" }`. It is never green and never a partial answer. A check close to the limit can still take seconds.
+- **`formulaRows(check, tables, inputs?)` export.** The rows a signed formula check matches, without a claim, from the same evaluator: `{ ok: true, rows, unknown, bad, value? }`, or `{ ok: false, kind }`. It never throws.
+- **`percentColumns: [{ column, as: "fraction" | "points" }]` and `lang`.** `percentColumns` says how a percent column is written. A signed `lang` (en de fr es it pt nl) lets `groundedLiterals` ground dates as the person wrote them.
+- **`StepResult.full.matches`.** The true and unknown row numbers of each formula check that evaluated, at most 100,000 row numbers per call (a cut list carries `rowsTotal` / `unknownTotal`). Never in gaps, the audit or the humanChannel.
+- **`checkSchema` argument `formula: true`.** Adds the two ops, `aggregate`, `percentColumns`, `lang` and the tree (with `$defs` / `$ref`, so the provider must accept recursion). Without it the output is identical to 0.44.0. A `formula` that is not a boolean now throws a `TypeError`.
+- **`groundedLiterals` walks a formula tree and takes a third argument, `words`.** Every `num`, `percent`, `date`, `text` and `phrase` in the tree must be in the person's words. A number written with `%` grounds only a `percent`. Number words (`[{ word: "half", percent: 50 }]`, `[{ word: "twice", num: 2 }]`) come from the caller; a `num` word grounds only a direct argument of `times`.
+
+### Changed
+
+- **VERDICT CHANGE: `carriesAny` and `carriesNone` compare in Unicode NFC (ruling #94).** A phrase now matches text that looks identical but is stored decomposed (an accented "é" as "e" plus a combining mark), so some `carriesNone` checks that were green turn red (and a `carriesAny` check can turn green). 14 rare symbols (U+2ADC, U+1D15E to U+1D164, U+1D1BB to U+1D1C0) can lose a match, because NFC splits each into a symbol plus a mark. A base character followed by more than 30 combining marks stays as written. `cited`, `equals`, `mustCarry` and `blockLines` are unchanged. A phrase ending in a decomposed accent is still refused at signing: type it composed.
+- **VERDICT CHANGE: `itemShape` `quantity` with no `unit` strips a trailing `.` `,` `;` (amends ruling #87).** `"The answer is 5."` now reads 5 (it was red `bad-number`). Brackets are not stripped, so `"(5)"` (negative in accounting) stays red.
+- **A claimed string in a `cells` gap sentence is quoted and escaped**, such as `"$1,200"` or `"50%"`, so a newline in a claim never lands raw in the sentence.
+- **`groundedLiterals` reports a formula tree (`where` as an object) on a non-formula op as missing**, because its literals are not read.
+- The `rubricVocabulary` entry for `maxListItems` now says that a text with no list counts 0 and is green.
+
+No `rubricSha` changes for existing specs.
+
+### Fixed
+
+- `annotate` no longer stalls on a `meta` with a huge number of keys; the output is unchanged.
+
+### Known limits
+
+- `checkTables` does not apply the formula work limit, so it can pass a check that will always be `formula-too-large` on that table. Run `formulaRows` on the real table before signing.
+
+### Tests
+
+- `test/rubric-formula.test.js` is new: the node types, caps, three-valued rule, exact math, the work limit, and a pin of the 0.44.0 `checkSchema` output. The `carriesAny` matcher cost is now checked by counted string reads instead of wall-clock time.
+
+### Docs
+
+- `bareguard.context.md`, `docs/product/cells-prd.md` §14, `rubric-prd.md` §12 (#93, #94) and `rubric-rules.md` cover the formula ops and NFC phrase matching; the README rules table mentions formula trees; `releases-roadmap.md` lists `hostMatcher` in the 1.0 SemVer surface.
+
 ## [0.44.0] - 2026-12-10
 
 ### Added

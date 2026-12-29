@@ -1,5 +1,5 @@
 // Month names and the real-calendar check, shared by the date readers (docs/product/rubric-prd.md §5.2 "Page forms", RULED #68)
-// and the `cells` D MMM YYYY reader. Pure data and two tiny functions; no regex, no input-built patterns.
+// and the `cells` D MMM YYYY reader. Pure data and a few tiny functions; one fixed regex, no input-built patterns.
 //
 // Names are matched by the caller after `toLowerCase()` (the fold used everywhere in the rubric) and are ACCENT-EXACT: `märz` is
 // a month, `marz` is not. A short form may carry one trailing "." in the page; `monthTable` lists each short form with and without it.
@@ -30,6 +30,15 @@ const SOURCE = {
   pt: ["janeiro|jan", "fevereiro|fev", "março|mar", "abril|abr", "maio|mai", "junho|jun", "julho|jul", "agosto|ago", "setembro|set", "outubro|out", "novembro|nov", "dezembro|dez"],
   nl: ["januari|jan", "februari|feb", "maart|mrt", "april|apr", "mei|", "juni|jun", "juli|jul", "augustus|aug", "september|sep sept", "oktober|okt", "november|nov", "december|dec"],
 };
+
+/** The "YYYY-MM-DD" shape: three digit groups. It does not check the calendar (`isRealDay` does). */
+export const RE_ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** Is `v` one real date string "YYYY-MM-DD", exactly as written (no trimming)? */
+export function isIsoDay(v) {
+  const m = typeof v === "string" ? RE_ISO.exec(v) : null;
+  return m !== null && isRealDay(+m[1], +m[2], +m[3]);
+}
 
 /** @type {Map<string, Map<string, number>>} */
 const TABLES = new Map();

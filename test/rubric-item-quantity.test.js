@@ -109,6 +109,17 @@ test("no unit: the token rule", async () => {
   for (const s of ["30-40 cm", "2 x 3 m", "2x3", "(24.50) 43", "9:09 43", "", "   ", "abc", "5 6"]) await bad(t, s);
 });
 
+test("no unit: a trailing . , ; does not spoil the number; brackets and citation refs are not stripped", async () => {
+  const t = {};
+  await is(t, "The answer is 5.", 5);
+  await is(t, "about 5, maybe", 5);
+  await is(t, "5;", 5);
+  await is(t, "-5.", -5);
+  await is({ decimal: "," }, "Es sind 1.234.", 1234);
+  // "(5)" is -5 in accounting: it must never read as +5
+  for (const s of ["(5)", "(5).", "about (5", "5)", "[5]", "5]", "5 [1]", "[12]", "5.[1]", "5. 6.", "(24.50) 43.", "5!"]) await bad(t, s);
+});
+
 test("a JS number: refused with a signed unit (#90), accepted without; a non-string non-number is wrong-type; the 200-char cap is bad-number", async () => {
   assert.deepEqual(await reds(q({ unit: "US dollars a month" }), [{ n: 99 }]), ["#0:n:bad-number"]);
   assert.deepEqual(await reds(q({ unit: ["ft", "m"] }), [{ n: 99 }]), ["#0:n:bad-number"]);

@@ -3,15 +3,18 @@
 // The caller parses its file and hands TYPED ROWS: `{ header: string[], rows: [{ rowNumber, cells: string[] }] }`
 // (every cell a string, rowNumber 2-based and strictly increasing). The signer picks the op, the columns and the
 // conditions; the step supplies VALUES only (the claim). bareguard recomputes and compares. No model, no clock, no user
-// regex, no formula language (Laws 5, 11). Law 1: a bad or hostile CLAIM is red. Law 10: a broken check or table, or an
+// regex, no formula language (Laws 5, 11) except the signed closed tree of ops `formula` / `formulaAll` (RULED #93, rubric-formula.js). Law 1: a bad or hostile CLAIM is red. Law 10: a broken check or table, or an
 // unexpected exception, is `stopped`, never green.
 //
 // One module owns: the readers (number and date forms are SemVer surface), the op table (drives validation at
 // createRubric, the runtime, and `rubricVocabulary`), and the evaluators. Pure; never throws.
 
 import { createHash } from "node:crypto";
-import { EN_MONTHS_3, isRealDay } from "./rubric-months.js";
-import { parseGrammar, decToString } from "./rubric-decimal.js";
+import { EN_MONTHS_3, MONTH_LANGS, RE_ISO, isRealDay } from "./rubric-months.js";
+import { isNonArrayObject } from "./plain-object.js";
+import { parseGrammar, decToString, plainDecimal } from "./rubric-decimal.js";
+import { foldCarry } from "./rubric-carry.js";
+import { checkFormula, evalFormula, ratOfDec, ratOfInt, addDecimalRat, averageRat, compareRat, ratToNumber, BLANK, BAD, PERCENT_AS } from "./rubric-formula.js";
 
 // --- constants ---------------------------------------------------------------
 
@@ -29,6 +32,16 @@ const MAX_NAME = 128;
 const MAX_CONDS = 20;
 const MAX_BANDS = 20;
 const MAX_KEYS = 1000; // exceptKeys / columns lists
+const FORMULA_MAX_DIGITS = 400; // of one number cell read by a formula (finite doubles end near 309): bounds the exact math
+// The formula work limit (RULED #93 amendment, `formulaWork`). One unit is about one simple tree node on one row.
+const FORMULA_MAX_WORK = 5_000_000;
+const FORMULA_DIGITS_PER_UNIT = 100; // exact math slows as numbers grow: every 100 digits a node can hold cost one more unit
+const FORMULA_SHORT_DIGITS = 6; // the digits of a day number or a row count
+const FORMULA_READ_UNITS = 3; // turning one cell into a number or a date, whatever its length
+const FORMULA_CHARS_PER_READ = 12; // the part of a read that grows with the cell's length
+const FORMULA_CHARS_PER_ADD = 3; // that part inside an aggregate, where long cells also make a long running sum
+const FORMULA_CHARS_PER_PHRASE = 8; // one containsPhrase node folds and scans its column's text
+const FORMULA_MARKS_PER_UNIT = 2; // NFC reorders combining marks: far dearer per character than other text
 const MONEY_TOL = 0.005; // default absolute tolerance of a float op: a claim rounded to cents is green, a cent off is red
 const FLOAT_SLACK = 1e-9; // relative slack for float noise only
 
@@ -75,6 +88,21 @@ function readCellNumberAs(s, decimal) {
   return typeof s === "string" ? readCommaNumber(s.trim()) : null;
 }
 
+/**
+ * The EXACT form of a cell `readCellNumberAs` accepts (same strings, both styles): a decimal {neg, int, frac}; null = unreadable.
+ * Used by the formula ops, whose math is never floating point (RULED #93).
+ */
+function readCellDecimal(s, decimal) {
+  if (readCellNumberAs(s, decimal) === null) return null;
+  const t = s.trim();
+  let a = t[0] === "+" || t[0] === "-" ? 1 : 0;
+  if ("$€£".includes(t[a] ?? "x")) a++;
+  const d = parseGrammar(t, a, t.length, decimal === ",");
+  if (d === null || d.int.length + d.frac.length > FORMULA_MAX_DIGITS) return null;
+  d.neg = t[0] === "-" && !(d.int === "0" && d.frac === "");
+  return d;
+}
+
 const isBlank = (s) => s.trim() === "";
 const isInt = (n) => Number.isInteger(n);
 
@@ -90,7 +118,6 @@ function realDay(y, m, d) {
   if (!isRealDay(y, m, d)) return null;
   return civilDay(y, m, d);
 }
-const RE_ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
 const RE_SLASH = /^(\d{2})\/(\d{2})\/(\d{4})$/;
 const RE_DMY = /^(\d{1,2}) ([A-Za-z]{3}) (\d{4})$/;
 
@@ -136,8 +163,8 @@ class Stop extends Error { // the instrument cannot measure: stopped
 class Bad extends Error { // the claim (or a cell the worker produced) is bad: red
   constructor(kind, detail) { super(kind); this.kind = kind; this.detail = detail; }
 }
-class Big extends Error { // over a size cap: red
-  constructor(measured, limit, what) { super("table-too-large"); this.measured = measured; this.limit = limit; this.what = what; }
+class Big extends Error { // over a size cap or the formula work limit: red
+  constructor(measured, limit, what, kind = "table-too-large") { super(kind); this.kind = kind; this.measured = measured; this.limit = limit; this.what = what; }
 }
 
 // --- the op table --------------------------------------------------------------
@@ -150,6 +177,7 @@ const R = "range";
 const numCol = (c) => [c.column];
 const numColIfNumber = (c) => (c.valueKind === "number" ? [c.column] : []);
 const numRowMath = (c) => (typeof c.b === "string" ? [c.a, c.b, c.result] : [c.a, c.result]);
+const numFormula = (c) => [...formulaUse(c).number];
 /** @type {Record<string, Record<string, {req: string[], opt: string[], claim?: string, float?: boolean, num?: (c: any) => string[], summary: string}>>} */
 const OPS = {
   cells: {
@@ -177,6 +205,7 @@ const OPS = {
     earliest: { req: ["column", "dateFormats"], opt: [R], summary: "the earliest date of column" },
     latest: { req: ["column", "dateFormats"], opt: [R], summary: "the latest date of column" },
     rowCount: { req: [], opt: [R], summary: "every row handed over (blank cells and empty rows included)" },
+    formula: { req: [], opt: [R, "where", "aggregate", "dateFormats", "percentColumns", "tolerance", "lang"], float: true, num: numFormula, summary: "a signed formula tree: the matching rows (claim rows), or one value over them (aggregate; claim value)" },
   },
   table: {
     allNumbers: { req: ["column"], opt: [R, "allowEmpty"], num: numCol, summary: "every cell of column reads as a number (a blank is a violation unless allowEmpty)" },
@@ -186,6 +215,7 @@ const OPS = {
     rowCount: { req: ["n"], opt: [R], summary: "exactly n rows" },
     rowMath: { req: ["fn", "a", "b", "result"], opt: [R, "where", "tolerance", "allowEmpty"], float: true, num: numRowMath, summary: "on every (matching) row, result = a fn b; b is a column name or { const: number }" },
     noEmptyRows: { req: [], opt: [R], summary: "no row with every cell blank" },
+    formulaAll: { req: ["where"], opt: [R, "allowEmpty", "dateFormats", "percentColumns", "lang"], num: numFormula, summary: "the signed formula tree is true on every row" },
   },
   diff: {
     onlyColumnsChanged: { req: ["columns"], opt: [], summary: "between before and after (rows aligned by keyColumn) only the listed columns differ; a removed column is always red; compares aligned keys only and does NOT notice added or deleted rows (pair it with rowsAdded / rowsDeleted)" },
@@ -235,6 +265,7 @@ const T = {
   bandMap: { prose: '{ "<rowNumber>": "<band name>" }', schema: () => rowKeyMap({ type: "string" }) },
   dayMap: { prose: '{ "<rowNumber>": integer }', schema: () => rowKeyMap({ type: "integer" }) },
   dateValue: { prose: "date in the column's signed format", schema: (c) => dateSchema(c) },
+  aggValue: { prose: "number", schema: (c) => ({ type: c.aggregate?.fn === "count" ? "integer" : "number" }) },
 };
 const one = (t) => ({ forms: [{ props: [["value", t]] }] });
 /** @type {Record<string, {forms: {props: any[][], with?: string, when?: string}[], join?: string, suffix?: string, merge?: boolean}>} */
@@ -250,6 +281,7 @@ const CLAIM_SPEC = {
   band: { forms: [{ props: [["bands", T.bandMap]] }] },
   daysSince: { forms: [{ props: [["value", T.int]], with: "`cell`", when: "cell" }, { props: [["days", T.dayMap]], with: "`column`", when: "column" }], join: "; ", suffix: "(exactly one of cell, column)" },
   earliest: one(T.dateValue), latest: one(T.dateValue),
+  formula: { forms: [{ props: [["value", T.aggValue]], with: "`aggregate`", when: "aggregate" }, { props: [["rows", T.rowList]], with: "no `aggregate`" }], join: "; " },
 };
 function claimProse(spec) {
   const forms = spec.forms.map((f) => `{ ${f.props.map(([k, t]) => `${k}: ${t.prose}`).join(", ")} }${f.with !== undefined ? ` with ${f.with}` : ""}`);
@@ -269,7 +301,7 @@ export const CLAIM_KEYS_BY_OP = Object.freeze(Object.fromEntries(Object.entries(
  * @param {any} c a signed check copy
  */
 export function claimSchemaOf(c) {
-  if (!plain(c) || c.rule !== "cells" || signedProblem("cells", c) !== null) return null;
+  if (!isNonArrayObject(c) || c.rule !== "cells" || signedProblem("cells", c) !== null) return null;
   const spec = CLAIM_SPEC[c.op];
   if (spec === undefined) return null;
   const forms = spec.merge ? spec.forms : [spec.forms.find((f) => f.when === undefined || c[f.when] !== undefined) ?? spec.forms[0]];
@@ -295,6 +327,9 @@ export const FIELD_DOCS = {
   groupColumn: { ...COL, required: false, description: "groupTotals: the column whose distinct values are the groups" },
   range: { type: "range", required: false, description: "{ from, to }: integers >= 2, from <= to; only rows with from <= rowNumber <= to are in scope" },
   where: { type: "condition-list", required: false, description: `1-${MAX_CONDS} conditions, ALL must hold (AND only). { column, cmp: ${CMP_ALL.map((c) => JSON.stringify(c)).join(" | ")}, value | lo + hi }. Number cmps (gt gte lt lte eq, between inclusive) take finite numbers; date cmps (before and after strict, dateBetween inclusive, dateOn) take "YYYY-MM-DD" strings and need a dateFormats entry for the column; equals takes an exact string (no trim, no case folding, no wildcard); empty and notEmpty take none. A blank cell never satisfies a number or date condition.` },
+  aggregate: { type: "aggregate", required: false, description: 'formula: { fn: "count" | "sum" | "average" | "min" | "max", column? } over the rows where `where` is true (all rows in range without `where`). column is required except for count; count without column counts rows, with column its non-blank cells' },
+  percentColumns: { type: "percent-column-list", required: false, description: `formula, formulaAll: [{ column, as }] for a column a { percent } node is compared with, as one of ${PERCENT_AS.map((f) => JSON.stringify(f)).join(" | ")} (15% written 0.15 or 15); one entry per column, every entry used` },
+  lang: { type: "enum", required: false, enum: [...MONTH_LANGS], description: "formula, formulaAll: the language of dates as the person wrote them, read by groundedLiterals only (absent = ISO YYYY-MM-DD only)" },
   tolerance: { type: "number", required: false, description: "float ops only: absolute tolerance, finite and >= 0; default 0.005 (plus a 1e-9 relative float-noise slack). Counts, row sets, days and uniqueCount are exact and refuse it" },
   allowEmpty: { type: "boolean", required: false, description: "default false: a blank operand (row math, per-row ops) or a blank cell (allNumbers, allDates) is red; true: a blank operand reads as 0 (row math) or is skipped (per-row ops) or is allowed (shape checks)" },
   needle: { type: "string", required: false, maxLength: MAX_SIGNED, description: "found: the signed value to look for" },
@@ -321,7 +356,7 @@ export const FIELD_DOCS = {
 // validateSigned / runCells / runDiff): "self" = the field value (`b` also admits { const }), "self.column" = `<field>.column`,
 // "each.column" = `<field>[].column`, "each" = every element. Every other string field (needle, keyValue, exceptKeys, bands[].name, claim,
 // table, before, after, id, text) is a VALUE or a name, not a header. One table beside FIELD_DOCS: a field cannot be marked and undocumented.
-const COLUMN_AT = { column: "self", keyColumn: "self", groupColumn: "self", result: "self", a: "self", b: "self", from: "self.column", to: "self.column", cell: "self.column", where: "each.column", dateFormats: "each.column", decimals: "each.column", columns: "each" };
+const COLUMN_AT = { column: "self", keyColumn: "self", groupColumn: "self", result: "self", a: "self", b: "self", from: "self.column", to: "self.column", cell: "self.column", where: "each.column", aggregate: "self.column", percentColumns: "each.column", dateFormats: "each.column", decimals: "each.column", columns: "each" };
 for (const [k, at] of Object.entries(COLUMN_AT)) {
   if (!Object.hasOwn(FIELD_DOCS, k)) throw new Error(`rubric-cells: columnAt names undocumented field ${k}`);
   /** @type {any} */ (FIELD_DOCS)[k].columnAt = at;
@@ -331,6 +366,8 @@ export const COLUMN_FIELDS = Object.freeze({ ...COLUMN_AT });
 // the where comparison list, from the constants the validator uses (not a second list); `cmpKinds` says which take value / lo+hi / nothing
 /** @type {any} */ (FIELD_DOCS).where.cmps = [...CMP_ALL];
 /** @type {any} */ (FIELD_DOCS).where.cmpKinds = { number: [...CMP_NUM], date: [...CMP_DATE], text: ["equals"], none: ["empty", "notEmpty"] };
+// the node list of the formula tree (RULED #93); on ops formula / formulaAll `where` is ONE node, and `columnAt` covers its `col` / `column` keys
+/** @type {any} */ (FIELD_DOCS).where.formula = 'ops formula / formulaAll: `where` is ONE boolean node instead of the condition list. leaves { col } | { num } | { percent } | { date: "YYYY-MM-DD" } | { agg, column? } (whole table or range). math { op: "plus"|"minus"|"times"|"divide", args: [a, b] } | { op: "percentOf", pct: { percent }, of } | { op: "daysBetween", from, to }. compare { op: "gt"|"gte"|"lt"|"lte"|"eq", left, right } (both numbers or both dates). text { op: "equals", col, text } | { op: "containsPhrase", col, phrase } | { op: "isEmpty", col }. logic { op: "and"|"or", args: [2-16] } | { op: "not", arg }. A column is a date column when dateFormats names it. { percent } only as pct, or compared with a percentColumns column. At most 64 nodes, depth 8. A blank or unreadable cell or a divide by zero is UNKNOWN. containsPhrase matches in Unicode NFC. A check estimated, before any math, above 5,000,000 units of work (from rows, tree size and cell lengths) is red formula-too-large.';
 // One worked example per op: the signed check and (cells) the matching step `output` ({ answer: <claim> }), against EXAMPLE_TABLES. Every one runs green
 // (test/rubric-cells-gate.test.js), so the vocabulary cannot drift from the code. Key typing to copy: `rows` are integers,
 // `value` is a JS number (never "17"), `days` / `bands` are objects with digit-string row keys and number / string values.
@@ -364,6 +401,7 @@ const EXAMPLES = {
     earliest: { check: { column: "Due", dateFormats: ISO_DUE }, claim: { value: "2026-10-01" } },
     latest: { check: { column: "Due", dateFormats: ISO_DUE }, claim: { value: "2026-10-31" } },
     rowCount: { check: {}, claim: { value: 3 } },
+    formula: { check: { where: { op: "gte", left: { col: "Tax" }, right: { op: "percentOf", pct: { percent: 10 }, of: { col: "Amount" } } } }, claim: { rows: [2, 4] } },
   },
   table: {
     allNumbers: { check: { column: "Amount" } },
@@ -373,6 +411,7 @@ const EXAMPLES = {
     rowCount: { check: { n: 3 } },
     rowMath: { check: { ...TAX_ROW, allowEmpty: true } },
     noEmptyRows: { check: {} },
+    formulaAll: { check: { where: { op: "gte", left: { col: "Total" }, right: { col: "Amount" } } } },
   },
   diff: {
     onlyColumnsChanged: { check: { columns: ["Tax", "Total"] } },
@@ -429,7 +468,6 @@ export const CELLS_RULES = Object.freeze(Object.keys(OPS));
 
 // --- validating the SIGNED check (createRubric refuses; at runtime an Invalid = stopped check-invalid) ---
 
-const plain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 function onlyKeys(o, allowed, path) {
   for (const k of Object.keys(o)) if (!allowed.includes(k)) throw new Invalid(path ? `${path}.${k}` : k, "is not a recognised field");
 }
@@ -444,7 +482,7 @@ function isoDate(v, path) {
   if (typeof v !== "string" || readIso(v) === null) throw new Invalid(path, 'must be one real date string "YYYY-MM-DD"');
 }
 function cellAddr(v, path) {
-  if (!plain(v)) throw new Invalid(path, "must be { column, row }");
+  if (!isNonArrayObject(v)) throw new Invalid(path, "must be { column, row }");
   onlyKeys(v, ["column", "row"], path);
   nameStr(v.column, `${path}.column`);
   if (!isInt(v.row) || v.row < 2) throw new Invalid(`${path}.row`, "must be an integer >= 2");
@@ -462,7 +500,7 @@ function checkConds(v, path) {
   if (!Array.isArray(v) || v.length < 1 || v.length > MAX_CONDS) throw new Invalid(path, `must be a list of 1-${MAX_CONDS} conditions`);
   v.forEach((c, i) => {
     const p = `${path}[${i}]`;
-    if (!plain(c)) throw new Invalid(p, "must be an object");
+    if (!isNonArrayObject(c)) throw new Invalid(p, "must be an object");
     if (!CMP_ALL.includes(c.cmp)) throw new Invalid(`${p}.cmp`, `must be one of ${CMP_ALL.map((x) => JSON.stringify(x)).join(", ")}`);
     nameStr(c.column, `${p}.column`);
     const between = c.cmp === "between" || c.cmp === "dateBetween";
@@ -481,12 +519,30 @@ function checkDecimals(v, path) {
   if (!Array.isArray(v) || v.length < 1 || v.length > MAX_DECIMALS) throw new Invalid(path, `must be a list of 1-${MAX_DECIMALS} { column, decimal }`);
   v.forEach((e, i) => {
     const p = `${path}[${i}]`;
-    if (!plain(e)) throw new Invalid(p, "must be { column, decimal }");
+    if (!isNonArrayObject(e)) throw new Invalid(p, "must be { column, decimal }");
     onlyKeys(e, ["column", "decimal"], p);
     nameStr(e.column, `${p}.column`);
     if (!DECIMAL_STYLES.includes(e.decimal)) throw new Invalid(`${p}.decimal`, `must be one of ${DECIMAL_STYLES.map((f) => JSON.stringify(f)).join(", ")}`);
   });
   if (new Set(v.map((e) => e.column)).size !== v.length) throw new Invalid(path, "must hold one entry per column");
+}
+function checkPercentColumns(v, path) {
+  if (!Array.isArray(v) || v.length < 1 || v.length > MAX_DECIMALS) throw new Invalid(path, `must be a list of 1-${MAX_DECIMALS} { column, as }`);
+  v.forEach((e, i) => {
+    const p = `${path}[${i}]`;
+    if (!isNonArrayObject(e)) throw new Invalid(p, "must be { column, as }");
+    onlyKeys(e, ["column", "as"], p);
+    nameStr(e.column, `${p}.column`);
+    if (!PERCENT_AS.includes(e.as)) throw new Invalid(`${p}.as`, `must be one of ${PERCENT_AS.map((f) => JSON.stringify(f)).join(", ")}`);
+  });
+  if (new Set(v.map((e) => e.column)).size !== v.length) throw new Invalid(path, "must hold one entry per column");
+}
+/** The columns a formula check reads (type-checking its tree and aggregate as it goes: throws Invalid with the node's path). */
+function formulaUse(c) {
+  const names = (list) => new Set(Array.isArray(list) ? list.map((e) => e.column) : []);
+  return checkFormula(c.where, c.aggregate, names(c.dateFormats), names(c.percentColumns), (path, msg) => {
+    throw new Invalid(path, msg);
+  });
 }
 /** The signed decimal style of a column ("." when the check signs none). Reads a validated check. */
 const decOf = (c, column) => (Array.isArray(c.decimals) ? c.decimals.find((e) => e.column === column)?.decimal : undefined);
@@ -501,7 +557,7 @@ function checkBands(v, path) {
   if (!Array.isArray(v) || v.length < 1 || v.length > MAX_BANDS) throw new Invalid(path, `must be a list of 1-${MAX_BANDS} bands`);
   const iv = v.map((b, i) => {
     const p = `${path}[${i}]`;
-    if (!plain(b)) throw new Invalid(p, "must be an object");
+    if (!isNonArrayObject(b)) throw new Invalid(p, "must be an object");
     onlyKeys(b, ["name", "gt", "gte", "lt", "lte"], p);
     nameStr(b.name, `${p}.name`, MAX_NAME);
     for (const k of ["gt", "gte", "lt", "lte"]) if (b[k] !== undefined) finite(b[k], `${p}.${k}`);
@@ -521,7 +577,7 @@ function checkBands(v, path) {
   for (let i = 0; i < iv.length; i++) for (let j = i + 1; j < iv.length; j++) if (overlap(iv[i], iv[j])) throw new Invalid(path, `bands ${i} and ${j} overlap`);
 }
 function checkOperand(v, path, allowConst) {
-  if (allowConst && plain(v)) {
+  if (allowConst && isNonArrayObject(v)) {
     onlyKeys(v, ["const"], path);
     return finite(v.const, `${path}.const`);
   }
@@ -531,7 +587,7 @@ function checkDateFormats(v, path) {
   if (!Array.isArray(v) || v.length < 1 || v.length > MAX_DATE_FORMATS) throw new Invalid(path, `must be a list of 1-${MAX_DATE_FORMATS} { column, format }`);
   v.forEach((e, i) => {
     const p = `${path}[${i}]`;
-    if (!plain(e)) throw new Invalid(p, "must be { column, format }");
+    if (!isNonArrayObject(e)) throw new Invalid(p, "must be { column, format }");
     onlyKeys(e, ["column", "format"], p);
     nameStr(e.column, `${p}.column`);
     if (!DATE_FORMATS.includes(e.format)) throw new Invalid(`${p}.format`, `must be one of ${DATE_FORMATS.map((f) => JSON.stringify(f)).join(", ")}`);
@@ -544,7 +600,7 @@ function checkDateFormats(v, path) {
  * @param {"cells"|"table"|"diff"} rule @param {any} c
  */
 export function validateSigned(rule, c) {
-  if (!plain(c)) throw new Invalid("", "must be an object");
+  if (!isNonArrayObject(c)) throw new Invalid("", "must be an object");
   const ops = OPS[rule];
   if (typeof c.op !== "string" || !Object.hasOwn(ops, c.op)) throw new Invalid("op", `must be one of ${Object.keys(ops).map((o) => JSON.stringify(o)).join(", ")}`);
   const def = ops[c.op];
@@ -560,12 +616,13 @@ export function validateSigned(rule, c) {
   for (const k of ["column", "groupColumn", "result", "needle", "keyValue"]) if (c[k] !== undefined) nameStr(c[k], k);
   if (rule !== "diff" && c.keyColumn !== undefined) nameStr(c.keyColumn, "keyColumn");
   if (c.range !== undefined) {
-    if (!plain(c.range)) throw new Invalid("range", "must be { from, to }");
+    if (!isNonArrayObject(c.range)) throw new Invalid("range", "must be { from, to }");
     onlyKeys(c.range, ["from", "to"], "range");
     if (!isInt(c.range.from) || c.range.from < 2) throw new Invalid("range.from", "must be an integer >= 2");
     if (!isInt(c.range.to) || c.range.to < c.range.from) throw new Invalid("range.to", "must be an integer >= from");
   }
-  if (c.where !== undefined) checkConds(c.where, "where");
+  const formula = op === "formula" || op === "formulaAll"; // their `where` is a tree, checked below
+  if (c.where !== undefined && !formula) checkConds(c.where, "where");
   if (c.tolerance !== undefined) {
     if (!def.float) throw new Invalid("tolerance", `is refused on op ${op}: counts, row sets, days and uniqueCount are exact`);
     if (typeof c.tolerance !== "number" || !Number.isFinite(c.tolerance) || c.tolerance < 0) throw new Invalid("tolerance", "must be a finite number >= 0");
@@ -592,6 +649,8 @@ export function validateSigned(rule, c) {
   for (const k of ["from", "to", "cell"]) if (c[k] !== undefined) cellAddr(c[k], k);
   if (c.dateFormats !== undefined) checkDateFormats(c.dateFormats, "dateFormats");
   if (c.decimals !== undefined) checkDecimals(c.decimals, "decimals");
+  if (c.percentColumns !== undefined) checkPercentColumns(c.percentColumns, "percentColumns");
+  if (c.lang !== undefined && !MONTH_LANGS.includes(c.lang)) throw new Invalid("lang", `must be one of ${MONTH_LANGS.map((x) => JSON.stringify(x)).join(", ")}`);
   if (c.columns !== undefined) stringList(c.columns, "columns", 0);
   if (c.exceptKeys !== undefined) stringList(c.exceptKeys, "exceptKeys", 0);
   if (c.text !== undefined && typeof c.text !== "string") throw new Invalid("text", "must be a string (the signer's explanation)");
@@ -610,6 +669,16 @@ export function validateSigned(rule, c) {
   }
   // every date column the check reads needs exactly one dateFormats entry, and every entry must be used
   const used = new Set(condDateColumns(c.where));
+  if (formula) {
+    if (c.where === undefined && c.aggregate === undefined) throw new Invalid("where", "is required unless aggregate is signed");
+    if (c.tolerance !== undefined && (c.aggregate === undefined || c.aggregate?.fn === "count")) throw new Invalid("tolerance", "applies only to the value claim of a sum, average, min or max aggregate (rows and counts are exact)");
+    const use = formulaUse(c);
+    for (const col of use.date) used.add(col);
+    for (const e of c.percentColumns ?? []) {
+      if (!use.percent.has(e.column)) throw new Invalid("percentColumns", `has an entry for column ${JSON.stringify(clip(e.column, 60))}, which no { percent } node is compared with`);
+      if ((c.dateFormats ?? []).some((d) => d.column === e.column)) throw new Invalid("percentColumns", `has an entry for column ${JSON.stringify(clip(e.column, 60))}, which is also a date column`);
+    }
+  }
   if (op === "earliest" || op === "latest" || op === "allDates") used.add(c.column);
   if (op === "lookup" && c.valueKind === "date") used.add(c.column);
   if (op === "band" && c.asOf !== undefined) used.add(c.column);
@@ -655,7 +724,7 @@ export function signedProblem(rule, c) {
  */
 export function snapshotTable(raw, name) {
   try {
-    if (!plain(raw)) throw new Stop("table-invalid", `table ${clip(name)} is missing or not an object`);
+    if (!isNonArrayObject(raw)) throw new Stop("table-invalid", `table ${clip(name)} is missing or not an object`);
     const header = raw.header;
     const rows = raw.rows;
     if (!Array.isArray(header) || !Array.isArray(rows)) throw new Stop("table-invalid", `table ${clip(name)} needs header and rows arrays`);
@@ -677,7 +746,7 @@ export function snapshotTable(raw, name) {
     let last = 1;
     for (let r = 0; r < rl; r++) {
       const row = rows[r];
-      if (!plain(row)) throw new Stop("table-invalid", `table ${clip(name)}: row ${r} is not an object`);
+      if (!isNonArrayObject(row)) throw new Stop("table-invalid", `table ${clip(name)}: row ${r} is not an object`);
       const rn = row.rowNumber;
       const cs = row.cells;
       if (!isInt(rn) || rn < 2 || rn <= last) throw new Stop("table-invalid", `table ${clip(name)}: row ${r} rowNumber must be an integer >= 2, strictly increasing`);
@@ -716,7 +785,7 @@ const own = (o, k) => (o !== null && typeof o === "object" && Object.hasOwn(o, k
 // --- run context -------------------------------------------------------------
 
 function mkCtx() {
-  return { gaps: /** @type {any[]} */ ([]), unreadable: new Set(), expected: null };
+  return { gaps: /** @type {any[]} */ ([]), unreadable: new Set(), expected: null, matches: /** @type {{rows: number[], unknown: number[]}|null} */ (null) };
 }
 const UNREAD_KEEP = 100_000; // unreadable cells remembered per check (the gap shows 20; past this itemsTotal is a floor)
 function unread(ctx, cell) {
@@ -824,13 +893,13 @@ function copyPairs(v, k) {
   const out = new Array(len);
   for (let j = 0; j < len; j++) {
     const e = v[j];
-    out[j] = plain(e) ? { group: prim(own(e, "group")), total: prim(own(e, "total")) } : { group: BADV, total: BADV };
+    out[j] = isNonArrayObject(e) ? { group: prim(own(e, "group")), total: prim(own(e, "total")) } : { group: BADV, total: BADV };
   }
   return out;
 }
 const ROW_KEY = /^[1-9][0-9]*$/;
 function copyRowMap(v, k) {
-  if (!plain(v)) throw new Bad("claim-malformed", k);
+  if (!isNonArrayObject(v)) throw new Bad("claim-malformed", k);
   const keys = Object.keys(v);
   if (keys.length > CLAIM_MAX) throw new Bad("claim-too-large", k);
   const out = new Map();
@@ -847,7 +916,7 @@ function readClaim(raw, keys, field) {
   if (raw.unreadable) throw new Bad("claim-unreadable", field);
   try {
     const v = raw.value;
-    if (!plain(v)) throw new Bad("claim-malformed", field);
+    if (!isNonArrayObject(v)) throw new Bad("claim-malformed", field);
     const out = Object.create(null);
     for (const k of keys) {
       const x = own(v, k);
@@ -897,6 +966,219 @@ function compareRowSets(ctx, claimedRows, trueRows) {
   if (missing.length) gap(ctx, "rows-missing", missing);
   if (extra.length) gap(ctx, "rows-extra", extra);
   if (dup.length) gap(ctx, "rows-duplicated", dup);
+}
+
+// --- formula (RULED #93): the ONE evaluator of ops formula / formulaAll and of `formulaRows` -------------
+
+/** count: rows (no column) or non-blank cells. sum/average/min/max: exact, blanks skipped, unreadable cells listed; `value` null = no values. */
+function exactAggregate(fn, column, rows, idx, dec) {
+  if (column === undefined) return { value: ratOfInt(rows.length), unreadable: [] };
+  const i = idx.get(column);
+  const full = rows.filter((r) => !isBlank(r.cells[i]));
+  if (fn === "count") return { value: ratOfInt(full.length), unreadable: [] };
+  const unreadable = [];
+  let value = null;
+  let n = 0;
+  for (const r of full) {
+    const d = readCellDecimal(r.cells[i], dec);
+    if (d === null) { unreadable.push(`${r.rowNumber}:${column}`); continue; }
+    const v = ratOfDec(d);
+    n++;
+    if (value === null) value = v;
+    else if (fn === "min" || fn === "max") value = compareRat(v, value) === (fn === "min" ? -1 : 1) ? v : value;
+    else value = addDecimalRat(value, v);
+  }
+  if (fn === "sum") value ??= ratOfInt(0);
+  else if (fn === "average" && value !== null) value = averageRat(value, n);
+  return { value, unreadable };
+}
+
+/** One name per distinct aggregate: nodes with the same `fn` and `column` are computed, and counted, once. */
+const aggKey = (fn, column) => JSON.stringify([fn, column]);
+
+/** UTF-16 units of combining marks in column `i` over `rows`. */
+function markUnits(rows, i) {
+  let units = 0;
+  for (const r of rows) {
+    for (const run of r.cells[i].match(/\p{M}+/gu) ?? []) units += run.length;
+  }
+  return units;
+}
+
+/**
+ * The work of a formula check, estimated BEFORE any of its math from the tree and the cells' lengths, never a clock. Each row pays for
+ * every node, more for long numbers (an unreduced result has at most the digits of its operands together). Each column read as a
+ * number or a date, and each distinct aggregate, pays once over the rows; `containsPhrase` pays for its column's text.
+ * @param {any} plan @param {any[]} scope the rows in range @param {Map<string, number>} idx column name -> index
+ */
+function formulaWork(plan, scope, idx) {
+  const rows = scope.length;
+  const dates = new Set((plan.dateFormats ?? []).map((e) => e.column));
+  const columns = new Map(); // name -> { digits, chars }, measured once
+  const measure = (name) => {
+    let m = columns.get(name);
+    if (m === undefined) {
+      const i = /** @type {number} */ (idx.get(name));
+      let longest = 0;
+      let chars = 0;
+      for (const r of scope) {
+        const n = r.cells[i].length;
+        chars += n;
+        if (n > longest) longest = n;
+      }
+      columns.set(name, (m = { digits: Math.min(longest, FORMULA_MAX_DIGITS), chars }));
+    }
+    return m;
+  };
+  const reads = new Set(); // columns read as a number or a date
+  const phraseColumns = new Set();
+  const aggregates = new Map(); // key -> that aggregate's work
+  const addAggregate = (key, fn, column) => {
+    if (column === undefined) aggregates.set(key, rows);
+    else if (fn === "count") aggregates.set(key, rows + measure(column).chars / FORMULA_CHARS_PER_READ);
+    else aggregates.set(key, rows * FORMULA_READ_UNITS + measure(column).chars / FORMULA_CHARS_PER_ADD);
+  };
+  let perRow = 1;
+  let phraseChars = 0;
+  /** Adds the node to `perRow`; returns how many digits its value can have. */
+  const walk = (node) => {
+    let digits = 0;
+    const op = node.op;
+    if (op === "containsPhrase") {
+      phraseColumns.add(node.col);
+      phraseChars += measure(node.col).chars;
+    } else if (op === "equals" || op === "isEmpty") {
+      // the node alone
+    } else if (op !== undefined) {
+      for (const child of node.args ?? [node.arg, node.left, node.right, node.from, node.to, node.pct, node.of]) {
+        if (child !== undefined) digits += walk(child);
+      }
+    } else if (node.col !== undefined) {
+      reads.add(node.col);
+      digits = dates.has(node.col) ? FORMULA_SHORT_DIGITS : measure(node.col).digits;
+    } else if (node.agg !== undefined) {
+      addAggregate(aggKey(node.agg, node.column), node.agg, node.column);
+      digits = node.agg === "count" ? FORMULA_SHORT_DIGITS : measure(node.column).digits;
+    } else if (node.date !== undefined) digits = FORMULA_SHORT_DIGITS;
+    else digits = plainDecimal(node.num ?? node.percent).length;
+    perRow += 1 + digits / FORMULA_DIGITS_PER_UNIT;
+    return digits;
+  };
+  if (plan.where !== undefined) walk(plan.where);
+  // the top-level aggregate runs over the matching rows, at most the rows in range
+  if (plan.aggregate !== undefined) addAggregate("top", plan.aggregate.fn, plan.aggregate.column);
+
+  let work = rows * perRow + phraseChars / FORMULA_CHARS_PER_PHRASE;
+  for (const name of reads) work += rows * FORMULA_READ_UNITS + measure(name).chars / FORMULA_CHARS_PER_READ;
+  for (const w of aggregates.values()) work += w;
+  for (const name of phraseColumns) work += markUnits(scope, /** @type {number} */ (idx.get(name))) / FORMULA_MARKS_PER_UNIT;
+  return Math.ceil(work);
+}
+
+/**
+ * Run a validated formula check over a table snapshot. `rows` = the rows where the tree is TRUE (every row in range without `where`),
+ * `unknown` = where it is unknown, `failed` = the rows `formulaAll` reports, `agg` = the top-level aggregate over `rows`.
+ * `badCells` ("row:column") and `divRows` = what is BAD and DECIDES: the unreadable cells and the rows dividing by zero behind an
+ * unknown row (a bad value in a branch another side decides is not listed), plus unreadable cells of the top-level aggregate. Any of
+ * them makes the check red, as an unreadable cell in a `where` condition does. Blank cells are never listed. Over the work limit it
+ * throws `Big` before any math.
+ */
+function runFormula(t, plan) {
+  const idx = new Map();
+  for (const name of formulaUse(plan).all) idx.set(name, colIdx(t, name)); // an unknown column is stopped, whether or not a row reads it
+  const scope = scoped(t, plan);
+  const work = formulaWork(plan, scope, idx);
+  if (work > FORMULA_MAX_WORK) throw new Big(work, FORMULA_MAX_WORK, "work", "formula-too-large");
+  const leaves = new Map(); // { agg } node -> its value
+  const aggregates = new Map(); // aggKey -> the same value, computed once however many nodes name it
+  // one read per row and column, however many nodes name it (rows are evaluated one at a time)
+  const perCell = (read) => {
+    const last = new Map(); // column -> { row, v }
+    return (col, row) => {
+      let hit = last.get(col);
+      if (hit === undefined) last.set(col, (hit = { row: null, v: undefined }));
+      if (hit.row !== row) {
+        hit.v = read(row.cells[idx.get(col)], col);
+        hit.row = row;
+      }
+      return hit.v;
+    };
+  };
+  const numberAt = perCell((s, col) => {
+    if (isBlank(s)) return BLANK;
+    const d = readCellDecimal(s, decOf(plan, col));
+    return d !== null ? ratOfDec(d) : BAD;
+  });
+  const dateAt = perCell((s, col) => {
+    if (isBlank(s)) return BLANK;
+    const d = readCellDate(s, fmtOf(plan, col));
+    return d !== null ? ratOfInt(d) : BAD;
+  });
+  const env = {
+    bad: /** @type {any[]} */ ([]), // this row's BAD sources: "row:column", a row number (divide by zero), or an { agg } leaf's cell list
+    dates: new Set((plan.dateFormats ?? []).map((e) => e.column)),
+    percentAs: new Map((plan.percentColumns ?? []).map((e) => [e.column, e.as])),
+    text: (col, row) => row.cells[idx.get(col)],
+    blank: perCell((s) => isBlank(s)),
+    folded: perCell((s) => foldCarry(s)),
+    number(col, row) {
+      const v = numberAt(col, row);
+      if (v === BAD) this.bad.push(`${row.rowNumber}:${col}`);
+      return v;
+    },
+    date(col, row) {
+      const v = dateAt(col, row);
+      if (v === BAD) this.bad.push(`${row.rowNumber}:${col}`);
+      return v;
+    },
+    day: (iso) => ratOfInt(/** @type {number} */ (readIso(iso))),
+    agg(node) {
+      let v = leaves.get(node);
+      if (v === undefined) {
+        const key = aggKey(node.agg, node.column);
+        v = aggregates.get(key);
+        if (v === undefined) {
+          const a = exactAggregate(node.agg, node.column, scope, idx, decOf(plan, node.column));
+          aggregates.set(key, (v = a.unreadable.length ? { mask: BAD, cells: a.unreadable } : { mask: a.value ?? BLANK }));
+        }
+        leaves.set(node, v);
+      }
+      if (v.cells !== undefined) this.bad.push(v.cells); // the list itself, expanded once at the end (never per row)
+      return v.mask;
+    },
+  };
+  const rows = [];
+  const unknown = [];
+  const failed = [];
+  const matched = [];
+  const badCells = new Set();
+  const badLists = new Set();
+  const divRows = new Set();
+  for (const r of scope) {
+    env.bad.length = 0;
+    const got = plan.where === undefined ? true : evalFormula(plan.where, r, env);
+    if (got === true) {
+      rows.push(r.rowNumber);
+      matched.push(r);
+      continue;
+    }
+    if (got !== false) {
+      unknown.push(r.rowNumber);
+      if (got & BAD) for (const e of env.bad) (typeof e === "number" ? divRows : typeof e === "string" ? badCells : badLists).add(e);
+    }
+    // allowEmpty excuses a row only when nothing but blanks made it unknown (an unreadable cell or a divide by zero never)
+    if (!(got === BLANK && plan.allowEmpty === true)) failed.push(r.rowNumber);
+  }
+  const a = plan.aggregate;
+  const agg = a === undefined ? null : exactAggregate(a.fn, a.column, matched, idx, decOf(plan, a.column));
+  if (agg !== null) badLists.add(agg.unreadable);
+  for (const list of badLists) for (const cell of list) badCells.add(cell);
+  const at = (cell) => {
+    const colon = cell.indexOf(":");
+    return [+cell.slice(0, colon), /** @type {number} */ (idx.get(cell.slice(colon + 1)))];
+  };
+  const sorted = [...badCells].sort((x, y) => at(x)[0] - at(y)[0] || at(x)[1] - at(y)[1]);
+  return { rows, unknown, failed, agg, badCells: sorted, divRows: [...divRows].sort((x, y) => x - y) };
 }
 
 // --- the cells ops ---------------------------------------------------------------------
@@ -1235,6 +1517,26 @@ function runCells(plan, env, ctx) {
       if (cd !== best) gap(ctx, "value-mismatch", undefined, { measured: clip(String(c)) });
       return;
     }
+    case "formula": {
+      const r = runFormula(t, plan);
+      ctx.matches = { rows: r.rows, unknown: r.unknown };
+      for (const cell of r.badCells) unread(ctx, cell);
+      if (r.divRows.length) gap(ctx, "div-zero", r.divRows);
+      const claim = claimOf(["value", "rows"]);
+      const { agg } = r;
+      // both forms in one claim is ambiguous: red claim-malformed pointing at the one this check does not read
+      if (claim.value !== undefined && claim.rows !== undefined) throw new Bad("claim-malformed", agg === null ? "value" : "rows");
+      if (agg === null) {
+        expectRows(ctx, "rows", r.rows);
+        compareRowSets(ctx, claimRowList(need(claim, "rows"), "rows"), r.rows);
+        return;
+      }
+      const c = scalar(claim);
+      if (agg.value === null) return gap(ctx, "no-values");
+      const count = plan.aggregate.fn === "count";
+      compareScalar(ctx, c, ratToNumber(agg.value), count ? 0 : tol, !count);
+      return;
+    }
     default:
       throw new Stop("check-invalid", `unknown op ${JSON.stringify(clip(String(op)))}`);
   }
@@ -1314,7 +1616,7 @@ function runPerRow(plan, env, ctx, t, rows) {
 function rowMath(ctx, t, plan, rows) {
   const ia = colIdx(t, plan.a);
   const ir = colIdx(t, plan.result);
-  const bConst = plain(plan.b);
+  const bConst = isNonArrayObject(plan.b);
   const ib = bConst ? -1 : colIdx(t, plan.b);
   const conds = compileConds(t, plan);
   const tol = plan.tolerance ?? MONEY_TOL;
@@ -1375,6 +1677,14 @@ function runTable(plan, env, ctx) {
     return;
   }
   if (op === "rowMath") return rowMath(ctx, t, plan, rows);
+  if (op === "formulaAll") {
+    const r = runFormula(t, plan);
+    ctx.matches = { rows: r.rows, unknown: r.unknown };
+    for (const cell of r.badCells) unread(ctx, cell);
+    if (r.divRows.length) gap(ctx, "div-zero", r.divRows);
+    if (r.failed.length) gap(ctx, "formula-failed", r.failed);
+    return;
+  }
   if (op === "noEmptyRows") {
     const e = rows.filter((r) => r.cells.every(isBlank)).map((r) => r.rowNumber);
     if (e.length) gap(ctx, "empty-rows", e);
@@ -1526,6 +1836,38 @@ export function tableShaOf(raw) {
 }
 
 /**
+ * The body of `formulaRows` (rubric.js), which hands in `c` already copied by createRubric's own `snapshot`: the ONE gate on a check's
+ * shape and depth, so the two cannot accept different trees. Never throws.
+ * @param {any} c @param {any} tables @param {any} [inputs]
+ * @returns {{ ok: true, rows: number[], unknown: number[], bad: ({row: number, column: string, kind: "unreadable"}|{row: number, kind: "divide-by-zero"})[], value?: number } | { ok: false, kind: "table-invalid"|"sha-mismatch"|"check-invalid"|"formula-too-large" }}
+ */
+export function formulaRowsOf(c, tables, inputs) {
+  try {
+    const rule = c?.op === "formula" ? "cells" : c?.op === "formulaAll" ? "table" : null;
+    if (rule === null || c.rule !== rule || signedProblem(rule, c) !== null) return { ok: false, kind: "check-invalid" };
+    let t;
+    try {
+      t = snapshotTable(isNonArrayObject(tables) && Object.hasOwn(tables, c.table) ? tables[c.table] : undefined, c.table);
+    } catch {
+      return { ok: false, kind: "table-invalid" };
+    }
+    if (inputs !== undefined) {
+      const want = inputs.find((i) => i.name === c.table)?.sha256;
+      if (want !== undefined && canonTableSha(t) !== want) return { ok: false, kind: "sha-mismatch" };
+    }
+    const { rows, unknown, agg, badCells, divRows } = runFormula(t, c);
+    const bad = [
+      ...badCells.map((cell) => ({ row: +cell.slice(0, cell.indexOf(":")), column: cell.slice(cell.indexOf(":") + 1), kind: /** @type {const} */ ("unreadable") })),
+      ...divRows.map((row) => ({ row, kind: /** @type {const} */ ("divide-by-zero") })),
+    ];
+    const value = agg === null || agg.value === null || bad.length ? NaN : ratToNumber(agg.value);
+    return { ok: true, rows, unknown, bad, ...(Number.isFinite(value) ? { value } : {}) };
+  } catch (e) {
+    return { ok: false, kind: e instanceof Big ? "formula-too-large" : "check-invalid" };
+  }
+}
+
+/**
  * Build the environment `evaluate` reads: tables come from `getTables()` (the caller's `opts.tables`), snapshotted ONCE per
  * name into `cache` (so every check of a checkpoint sees the same copy); the claim from `readClaimField()`.
  */
@@ -1543,7 +1885,7 @@ export function makeEnv(cache, getTables, readClaimField, signedSha) {
           }
           let raw;
           try {
-            raw = plain(tables) && Object.hasOwn(tables, name) ? tables[name] : undefined;
+            raw = isNonArrayObject(tables) && Object.hasOwn(tables, name) ? tables[name] : undefined;
           } catch {
             throw new Stop("table-invalid", `table ${clip(name)} is unreadable`);
           }
@@ -1568,7 +1910,7 @@ export function makeEnv(cache, getTables, readClaimField, signedSha) {
  * @param {"cells"|"table"|"diff"} rule
  * @param {any} check the signed check
  * @param {{ table: (name: string) => any, claim: () => {value?: any, missing?: true, unreadable?: true} }} env `table(name)` returns a snapshot or throws Stop/Big; `claim()` reads the claim field
- * @returns {{ stopped: {kind: string, detail: string, sha?: boolean}|null, gaps: object[], expected: object|null }}
+ * @returns {{ stopped: {kind: string, detail: string, sha?: boolean}|null, gaps: object[], expected: object|null, matches?: {rows: number[], unknown: number[]} }}
  */
 export function evaluate(rule, check, env) {
   const ctx = mkCtx();
@@ -1585,7 +1927,7 @@ export function evaluate(rule, check, env) {
     else runDiff(check, env, ctx);
   } catch (e) {
     if (e instanceof Bad) gap(ctx, e.kind, [clip(String(e.detail))]);
-    else if (e instanceof Big) gap(ctx, "table-too-large", [e.what], { measured: e.measured, limit: e.limit });
+    else if (e instanceof Big) gap(ctx, e.kind, [e.what], { measured: e.measured, limit: e.limit });
     else if (e instanceof Stop) stopped = { kind: e.kind, detail: e.detail, ...(e.sha ? { sha: true } : {}) };
     else stopped = { kind: "exception", detail: clip(e instanceof Error ? e.message : "unexpected error", 200) };
   }
@@ -1596,11 +1938,11 @@ export function evaluate(rule, check, env) {
   // a data problem in the table is listed BEFORE a claim problem, so gaps[0] shows it (stable within each group)
   const data = ctx.gaps.filter((g) => DATA_KINDS.has(g.kind));
   const gaps = data.length && data.length < ctx.gaps.length ? [...data, ...ctx.gaps.filter((g) => !DATA_KINDS.has(g.kind))] : ctx.gaps;
-  return { stopped: null, gaps, expected: ctx.expected };
+  return { stopped: null, gaps, expected: ctx.expected, ...(ctx.matches ? { matches: ctx.matches } : {}) };
 }
 
 /** Gap kinds that say the TABLE (not the claim) is the problem; they sort first. */
-const DATA_KINDS = new Set(["unreadable-cell", "empty-operand", "result-empty", "div-zero", "no-values", "no-rows-checked", "no-band", "lookup-unreadable", "lookup-not-unique", "value-overflow", "key-not-unique", "fewer-than-n", "table-too-large"]);
+const DATA_KINDS = new Set(["unreadable-cell", "empty-operand", "result-empty", "div-zero", "no-values", "no-rows-checked", "no-band", "lookup-unreadable", "lookup-not-unique", "value-overflow", "key-not-unique", "fewer-than-n", "table-too-large", "formula-too-large"]);
 
 /** Gap kinds minted by this module (the renderer's list; each has its own name, Law 12). */
 export const CELLS_GAP_KINDS = Object.freeze({
@@ -1632,6 +1974,7 @@ export const CELLS_GAP_KINDS = Object.freeze({
   "band-mismatch": "claimed band is wrong",
   "days-mismatch": "claimed days are wrong",
   "no-band": "rows in no band",
+  "formula-failed": "rows where the formula is not true",
   "not-number": "cells that are not numbers",
   "not-date": "cells that are not dates",
   "empty-cells": "blank cells",
@@ -1646,6 +1989,7 @@ export const CELLS_GAP_KINDS = Object.freeze({
   "key-not-unique": "blank or repeated keys",
   "column-not-new-or-changed": "result column is neither new nor changed",
   "table-too-large": "table is over the size cap",
+  "formula-too-large": "formula over this table is over the work limit",
   "claim-missing": "claim field is missing",
   "claim-malformed": "claim is malformed",
   "claim-unreadable": "claim is unreadable",
