@@ -5,6 +5,7 @@
 
 import { rubricVocabulary, createRubric, snapshotSpec, checkRefusal, clip } from "./rubric.js";
 import { snapshotTable, canonTableSha, CELLS_RULES, COLUMN_FIELDS, SIGNED_LIMITS, claimSchemaOf } from "./rubric-cells.js";
+import { walkFormula, AGG_FNS, COMPARE_OPS, MATH_OPS, PERCENT_AS, MAX_ARGS, PHRASE_MAX } from "./rubric-formula.js";
 
 const CLIP = 120;
 const isPlain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -39,6 +40,10 @@ function columnRefs(c) {
       if (typeof v === "string") out.push({ field: k, column: v }); // `b` may be { const }: not a column
     } else if (at === "self.column") {
       if (isPlain(v) && typeof v.column === "string") out.push({ field: `${k}.column`, column: v.column });
+    } else if (k === "where" && isPlain(v)) { // a formula tree (RULED #93)
+      walkFormula(v, (node, path) => {
+        for (const f of ["col", "column"]) if (node !== null && typeof node[f] === "string") out.push({ field: `${path}.${f}`, column: node[f] });
+      });
     } else if (at === "each.column" && Array.isArray(v)) {
       v.forEach((e, i) => {
         if (isPlain(e) && typeof e.column === "string") out.push({ field: `${k}[${i}].column`, column: e.column });
@@ -316,6 +321,47 @@ function locate(whole, cps, entries) {
 
 const SCHEMA_RULES = ["cells", "table"];
 
+const strictObject = (properties, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
+const oneOp = (...ops) => ({ type: "string", enum: ops });
+const ref = (name) => ({ $ref: `#/$defs/${name}` });
+const columnRule = (key, columns) => [ // count needs no column; every other function does
+  strictObject({ [key]: oneOp("count"), column: columns }, [key]),
+  strictObject({ [key]: oneOp(...AGG_FNS.filter((f) => f !== "count")), column: columns }),
+];
+/** The `$defs` of the formula tree (RULED #93): `value` (a number or date node) and `condition` (a boolean node). */
+function formulaDefs(columns) {
+  const column = { type: "string", enum: columns };
+  const num = { type: "number" };
+  const value = ref("value");
+  const compare = (left, right) => strictObject({ op: oneOp(...COMPARE_OPS), left, right });
+  return {
+    percent: strictObject({ percent: num }),
+    value: {
+      anyOf: [
+        strictObject({ col: column }),
+        strictObject({ num }),
+        strictObject({ date: { type: "string", description: "a real date YYYY-MM-DD" } }),
+        ...columnRule("agg", column),
+        strictObject({ op: oneOp(...MATH_OPS), args: { type: "array", items: value, minItems: 2, maxItems: 2 } }),
+        strictObject({ op: oneOp("percentOf"), pct: ref("percent"), of: value }),
+        strictObject({ op: oneOp("daysBetween"), from: value, to: value }),
+      ],
+    },
+    condition: {
+      anyOf: [
+        compare(value, value),
+        compare(strictObject({ col: column }), ref("percent")),
+        compare(ref("percent"), strictObject({ col: column })),
+        strictObject({ op: oneOp("equals"), col: column, text: { type: "string", minLength: 1, maxLength: SIGNED_LIMITS.signed } }),
+        strictObject({ op: oneOp("containsPhrase"), col: column, phrase: { type: "string", minLength: 1, maxLength: PHRASE_MAX, description: "words joined by one space, starting and ending with a letter or digit" } }),
+        strictObject({ op: oneOp("isEmpty"), col: column }),
+        strictObject({ op: oneOp("and", "or"), args: { type: "array", items: ref("condition"), minItems: 2, maxItems: MAX_ARGS } }),
+        strictObject({ op: oneOp("not"), arg: ref("condition") }),
+      ],
+    },
+  };
+}
+
 /** The vocabulary field -> JSON schema mapping (cells-prd.md §11.4). `ctx` carries the enums; an unknown type THROWS so a new one cannot be dropped silently. */
 function fieldSchema(name, d, ctx) {
   const withDesc = (o) => (typeof d.description === "string" ? { ...o, description: d.description } : o);
@@ -333,11 +379,19 @@ function fieldSchema(name, d, ctx) {
       return withDesc({ type: "object", properties: { column: colEnum(), row: { type: "integer", minimum: 2 } }, required: ["column", "row"], additionalProperties: false });
     case "condition-list": {
       const lit = { anyOf: [{ type: "number" }, { type: "string" }] };
-      return withDesc({
+      const list = {
         type: "array", minItems: 1, maxItems: SIGNED_LIMITS.conds,
         items: { type: "object", properties: { column: colEnum(), cmp: { type: "string", enum: [...d.cmps] }, value: lit, lo: lit, hi: lit }, required: ["column", "cmp"], additionalProperties: false },
-      });
+      };
+      return withDesc({ anyOf: [list, ref("condition")] }); // the list, or (ops formula / formulaAll) one formula node
     }
+    case "aggregate":
+      return withDesc({ anyOf: columnRule("fn", colEnum()) });
+    case "percent-column-list":
+      return withDesc({
+        type: "array", minItems: 1, maxItems: SIGNED_LIMITS.decimals,
+        items: { type: "object", properties: { column: colEnum(), as: { type: "string", enum: [...PERCENT_AS] } }, required: ["column", "as"], additionalProperties: false },
+      });
     case "date-format-list":
       return withDesc({
         type: "array", minItems: 1, maxItems: SIGNED_LIMITS.dateFormats,
@@ -439,7 +493,7 @@ export function checkSchema(args) {
     }
   }
   if (ruleList.length === 1 && ruleList[0] === "cells") required.push("claim");
-  return { type: "object", properties, required, additionalProperties: false };
+  return { type: "object", properties, required, additionalProperties: false, $defs: formulaDefs(cols) };
 }
 
 // --- claimSchema ----------------------------------------------------------------

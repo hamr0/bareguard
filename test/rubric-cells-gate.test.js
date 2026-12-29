@@ -240,7 +240,9 @@ const SAMPLE = {
   tolerance: 0.5, allowEmpty: true, range: { from: 2, to: 9 }, asOf: "2026-01-31", fn: "add", a: "A", b: "B", result: "R", order: "asc", ties: "all",
   bands: [{ name: "lo", lte: 5 }, { name: "hi", gt: 5 }], from: { column: "D", row: 2 }, to: { column: "D", row: 3 }, cell: { column: "D", row: 2 },
   columns: ["A"], exceptKeys: ["k"], dateFormats: [{ column: "D", format: "YYYY-MM-DD" }], decimals: [{ column: "A", decimal: "," }],
+  aggregate: { fn: "sum", column: "A" }, percentColumns: [{ column: "A", as: "points" }], lang: "en",
 };
+const TREE = { op: "gt", left: { col: "A" }, right: { num: 1 } }; // `where` of the formula ops is one node (ruling #93)
 const RULE_BASE = { cells: { table: "t", claim: "c" }, table: { table: "t" }, diff: { before: "b", after: "a", keyColumn: "K" } };
 /** A minimal valid check for an op: the vocabulary's `requires` only (plus what a date op needs to be consistent). */
 function minimal(rule, op, def) {
@@ -250,6 +252,7 @@ function minimal(rule, op, def) {
   if (op === "earliest" || op === "latest" || op === "allDates") c.column = "D";
   if (op === "daysSince") { c.cell = SAMPLE.cell; }
   if (op === "band") delete c.dateFormats;
+  if (op === "formula" || op === "formulaAll") c.where = TREE;
   return c;
 }
 for (const rule of ["cells", "table", "diff"]) {
@@ -276,8 +279,8 @@ for (const rule of ["cells", "table", "diff"]) {
 
 test("vocabulary: cells, table and diff list their ops with requires, allows and (cells) the claim shape; description is generated", () => {
   const v = rubricVocabulary.rules;
-  assert.deepEqual(Object.keys(v.cells.ops), ["count", "countEmpty", "countIf", "sum", "sumIf", "average", "averageIf", "median", "min", "max", "found", "lookup", "rows", "topN", "uniqueCount", "duplicates", "groupTotals", "percentOfTotal", "band", "daysBetween", "daysSince", "earliest", "latest", "rowCount"]);
-  assert.deepEqual(Object.keys(v.table.ops), ["allNumbers", "allDates", "noEmpty", "noDuplicates", "rowCount", "rowMath", "noEmptyRows"]);
+  assert.deepEqual(Object.keys(v.cells.ops), ["count", "countEmpty", "countIf", "sum", "sumIf", "average", "averageIf", "median", "min", "max", "found", "lookup", "rows", "topN", "uniqueCount", "duplicates", "groupTotals", "percentOfTotal", "band", "daysBetween", "daysSince", "earliest", "latest", "rowCount", "formula"]);
+  assert.deepEqual(Object.keys(v.table.ops), ["allNumbers", "allDates", "noEmpty", "noDuplicates", "rowCount", "rowMath", "noEmptyRows", "formulaAll"]);
   assert.deepEqual(Object.keys(v.diff.ops), ["onlyColumnsChanged", "untouchedIdentical", "rowsAdded", "rowsDeleted", "newColumnRule"]);
   for (const [op, d] of Object.entries(v.cells.ops)) assert.equal(typeof d.claim, "string", `cells.${op} describes its claim shape`);
   for (const rule of ["cells", "table", "diff"]) for (const [op, d] of Object.entries(v[rule].ops)) {
@@ -526,7 +529,7 @@ test("vocabulary: every op has a worked example (signed check + claim) and every
       n++;
     }
   }
-  assert.equal(n, 36);
+  assert.equal(n, 38);
 });
 
 test("vocabulary examples are mutation-sensitive: a wrong claim on each cells example is red, not green", async () => {

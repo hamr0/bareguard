@@ -348,6 +348,24 @@ function dateLangReader(d) {
   return { read, starts: (c) => isDigit(c) || c === 45 || (monthFirst && isLetter(c)), quick, prefixes: false };
 }
 
+/**
+ * Every date written in an already-normalized `text` in the #68 forms of `lang` (and ISO), for `groundedLiterals` on a formula
+ * (RULED #93): `[{ iso, start, end }]`. A malformed token (an ordinal, an unreal day) is skipped. Same reader as a `date` decide.
+ */
+export function datesWritten(text, lang) {
+  const out = [];
+  const rd = dateLangReader({ lang });
+  for (let i = 0; rd !== null && i < text.length; ) {
+    if (!rd.starts(text.charCodeAt(i))) { i++; continue; }
+    const skip = rd.quick(text, i);
+    if (skip !== -1) { i = skip; continue; }
+    const r = rd.read(text, i);
+    if (r.tok !== undefined && !r.tok.mal) out.push({ iso: r.tok.value, start: r.tok.vs, end: r.tok.ve });
+    i = r.end > i ? r.end : i + 1;
+  }
+  return out;
+}
+
 // --- time ---------------------------------------------------------------------
 
 /**
