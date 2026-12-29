@@ -797,6 +797,10 @@ test("formula: a bad value that decides nothing is green; a blank is quiet; unkn
   assert.deepEqual(formulaRows(F(and(isBad, yes)), { t: Q }).bad, [badA]);
   assert.deepEqual(formulaRows(F(or(and(isBad, no), gt("A", 100))), { t: Q }).bad, [badA], "the second, undecided read of the same cell");
   assert.deepEqual(formulaRows(F(or(and(isBad, no), gt("B", 99))), { t: Q }).bad, []);
+  // one row, two bad values: only the one in the UNDECIDED branch is listed, not the one `and(bad, false)` settled
+  const two = mk(["A", "Z", "B"], [["abc", "0", "4"]]);
+  assert.deepEqual(formulaRows(F(or(and(isBad, no), zero)), { t: two }).bad, [{ row: 2, kind: "divide-by-zero" }]);
+  assert.deepEqual(kinds(await run(F(or(and(isBad, no), zero)), two, { rows: [] })), ["div-zero"]);
 });
 
 test("an unreadable cell inside an { agg } leaf is red when it decides a row, listing the cell itself once", async () => {
