@@ -18,6 +18,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { resolveWithSymlinks, findSymlinkComponent, within, norm } from "./fs.js";
+import { isNonArrayObject } from "./plain-object.js";
 import { MAX_DEPTH as FORMULA_MAX_DEPTH } from "./rubric-formula.js";
 import { collapseWs, carriesOnEdges, carriesOnEdgesAt } from "./rubric-carry.js";
 import { evaluate, makeEnv, formulaRowsOf, tableShaOf, signedProblem, ruleFieldNames, CELLS_RULES, CELLS_GAP_KINDS, FIELD_DOCS, VOCAB_OPS, EXAMPLE_TABLES, DECIMALS_EXAMPLE, DATE_FORMATS, DECIMAL_STYLES, TABLE_MAX_CELLS, TABLE_MAX_CHARS, CLAIM_MAX } from "./rubric-cells.js";
@@ -1148,7 +1149,7 @@ function runCited(ctx, c) {
     let malformed = false;
     try {
       values = Object.hasOwn(cc, "values") ? cc.values : undefined;
-      malformed = values !== undefined && !isPlainObject(values); // Array.isArray throws on a revoked Proxy
+      malformed = values !== undefined && !isNonArrayObject(values); // Array.isArray throws on a revoked Proxy
     } catch {
       malformed = true;
     }
@@ -1507,7 +1508,7 @@ function mismatchedInputs(ctx) {
     const names = [];
     try {
       const tables = getOpt(ctx, "tables");
-      if (isPlainObject(tables)) {
+      if (isNonArrayObject(tables)) {
         for (const i of ctx.rubric.inputs ?? []) {
           let raw;
           try {
@@ -1696,9 +1697,6 @@ function checkKeys(o, allowed, where) {
   for (const k of Object.keys(o)) if (!allowed.includes(k)) throw fail(`${where}.${k}`, "is not a recognised field");
 }
 
-function isPlainObject(v) {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
-}
 
 /** The `decides` list of a `cited` check (§4.6, §5.2). Every refusal names its path. Driven by the DECIDES descriptor. */
 function checkDecides(d, v, where) {
@@ -1706,7 +1704,7 @@ function checkDecides(d, v, where) {
   if (v.length > d.maxItems) throw fail(where, `must hold at most ${d.maxItems} decides`);
   v.forEach((x, j) => {
     const w = `${where}[${j}]`;
-    if (!isPlainObject(x)) throw fail(w, "must be an object");
+    if (!isNonArrayObject(x)) throw fail(w, "must be an object");
     const isPresence = Object.hasOwn(x, "phrases");
     const shape = isPresence ? d.shapes.presence : d.shapes.value;
     for (const k of Object.keys(x)) {
@@ -1823,7 +1821,7 @@ function chargeSpecs(d, budget, n, where) {
  * The SAME validation serves a field and a list element, so an element's options are validated exactly as a field's.
  */
 function checkItemSpec(d, spec, w, depth, budget, ofMode) {
-  if (!isPlainObject(spec)) throw fail(w, ofMode ? "must be an object (the kind and options of each entry)" : "must be an object (a field spec)");
+  if (!isNonArrayObject(spec)) throw fail(w, ofMode ? "must be an object (the kind and options of each entry)" : "must be an object (a field spec)");
   if (spec.kind === undefined) throw fail(`${w}.kind`, "is required");
   checkValue(d.common.kind, spec.kind, `${w}.kind`);
   const kind = spec.kind;
@@ -1874,7 +1872,7 @@ function checkItemSpec(d, spec, w, depth, budget, ofMode) {
 
 /** `number` `quantity` (RULED #87): `{ unit?, decimal? }`, both validated like a money decide's; a unit must be what the matcher can match. */
 function checkQuantity(fd, x, where) {
-  if (!isPlainObject(x)) throw fail(where, "must be an object { unit?, decimal? }");
+  if (!isNonArrayObject(x)) throw fail(where, "must be an object { unit?, decimal? }");
   for (const k of Object.keys(x)) if (!Object.hasOwn(fd.keys, k)) throw fail(`${where}.${k}`, "is not a recognised quantity option (unit, decimal)");
   for (const [k, f] of Object.entries(fd.keys)) if (x[k] !== undefined) checkValue(f, x[k], `${where}.${k}`);
   if (x.unit === undefined) return;
@@ -1888,7 +1886,7 @@ function checkQuantity(fd, x, where) {
 
 /** `itemShape` `fields` (RULED #83). Every refusal names its path. `depth` = object levels already entered; `budget.n` counts specs across the whole check. */
 function checkItemFields(d, v, where, depth, budget) {
-  if (!isPlainObject(v)) throw fail(where, "must be an object of field name -> field spec");
+  if (!isNonArrayObject(v)) throw fail(where, "must be an object of field name -> field spec");
   const names = Object.keys(v);
   if (names.length < 1) throw fail(where, "must hold at least one field");
   if (names.length > d.maxFields) throw fail(where, `must hold at most ${d.maxFields} fields`);
@@ -1909,7 +1907,7 @@ function checkRequiredWhen(d, v, name, w) {
   const spec = v[name];
   const rw = spec.requiredWhen;
   const at = `${w}.requiredWhen`;
-  if (!isPlainObject(rw)) throw fail(at, "must be an object { field, in, ignoreCase? }");
+  if (!isNonArrayObject(rw)) throw fail(at, "must be an object { field, in, ignoreCase? }");
   if (spec.required === true) throw fail(at, "is refused together with required: true (a field that is always required has nothing conditional; sign one)");
   for (const k of Object.keys(rw)) if (!Object.hasOwn(d.common.requiredWhen.keys, k)) throw fail(`${at}.${k}`, "is not a recognised option of requiredWhen (field, in, ignoreCase)");
   for (const k of ["field", "in"]) if (rw[k] === undefined) throw fail(`${at}.${k}`, `is required for requiredWhen`);
@@ -1955,7 +1953,7 @@ function checkItemRefs(c, where) {
     const seen = new Set();
     c.compare.forEach((e, k) => {
       const w = `${w0}[${k}]`;
-      if (!isPlainObject(e)) throw fail(w, "must be an object { field, op, to }");
+      if (!isNonArrayObject(e)) throw fail(w, "must be an object { field, op, to }");
       for (const key of Object.keys(e)) if (!["field", "op", "to"].includes(key)) throw fail(`${w}.${key}`, "is not a recognised key of a compare entry (field, op, to)");
       for (const key of ["field", "op", "to"]) if (e[key] === undefined) throw fail(`${w}.${key}`, "is required");
       if (typeof e.op !== "string" || !dc.ops.includes(e.op)) throw fail(`${w}.op`, `must be one of ${dc.ops.map((o) => JSON.stringify(o)).join(", ")}`);
@@ -1977,7 +1975,7 @@ function checkItemRefs(c, where) {
     const seen = new Set();
     c.uniqueBy.forEach((e, k) => {
       const w = `${w0}[${k}]`;
-      if (!isPlainObject(e)) throw fail(w, "must be an object { fields, ignoreCase? }");
+      if (!isNonArrayObject(e)) throw fail(w, "must be an object { fields, ignoreCase? }");
       for (const key of Object.keys(e)) if (!Object.hasOwn(du.keys, key)) throw fail(`${w}.${key}`, "is not a recognised key of a uniqueBy entry (fields, ignoreCase)");
       if (e.fields === undefined) throw fail(`${w}.fields`, "is required");
       if (e.ignoreCase !== undefined) checkValue(du.keys.ignoreCase, e.ignoreCase, `${w}.ignoreCase`);
