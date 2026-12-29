@@ -98,6 +98,9 @@ export function dropKeysToFit(obj, cap, opts = {}) {
   for (let i = 0; i <= order.length; i++) {
     if (i > 0) survivorSum -= order[i - 1].size;
     const left = order.length - i;
+    // The survivors alone are over the cap, so no marker text can make this count fit: skip building it. A caller's 200k-key
+    // meta then costs about `cap` marker builds, not one per key.
+    if (2 + survivorSum + left > cap) continue;
     const frag = byteLen(markerFragment(order.slice(0, MAX_LISTED_NAMES).filter((_, j) => j < i).map((e) => e.k), i));
     const total = 2 + survivorSum + (left > 0 ? left - 1 + 1 : 0) + frag;
     if (total <= cap) { fitAt = i; break; }

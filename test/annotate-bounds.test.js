@@ -6,6 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { Gate } from "../src/index.js";
+import { dropKeysToFit, META_BYTE_CAP } from "../src/primitives/bound-keys.js";
 import { makeHumanChannel, makeTmpDir, cleanup, uniquePaths, openAreas } from "./_helpers.js";
 
 const PURE = { denyPatterns: [], askPatterns: [] };
@@ -341,4 +342,23 @@ test("regression: a 6 KB url in `action` on check/record lines still clips; rid,
       assert.equal(row.aid, d.aid);
     }
   } finally { await cleanup(dir); }
+});
+
+test("source bound: a huge key count is cut by arithmetic, not by building the markers once per key", () => {
+  const n = 20_000;
+  const meta = Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, i]));
+  const real = Buffer.byteLength;
+  let calls = 0;
+  let out;
+  Buffer.byteLength = (...a) => { calls++; return real(...a); };
+  try {
+    out = dropKeysToFit(meta, META_BYTE_CAP);
+  } finally {
+    Buffer.byteLength = real;
+  }
+  // two calls size each key; the marker builds are bounded by how many keys can fit under the cap, not by n
+  assert.ok(calls < 2 * n + 6_000, `${calls} byteLength calls for ${n} keys`);
+  assert.equal(out._truncated, true);
+  assert.equal(Object.keys(out).filter((k) => k.startsWith("k")).length + out._droppedKeys.length + out._droppedKeysMore, n);
+  assert.ok(real(JSON.stringify(out)) <= META_BYTE_CAP);
 });
