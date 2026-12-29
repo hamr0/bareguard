@@ -886,3 +886,120 @@ test("formulaRows bad items equal the check's gap items on random formulaAll che
   }
   assert.ok(long > 5, `${long}`);
 });
+
+// --- the work limit (RULED #93 amendment) -------------------------------------------------------------
+// The limit is an ESTIMATE from the tree and the cell lengths, so these tests never read a clock.
+
+const LIMIT = 5_000_000;
+const several = (n, node) => ({ op: n > 1 ? "or" : "not", ...(n > 1 ? { args: Array.from({ length: n }, () => node) } : { arg: node }) });
+const tooLarge = (r) => r.ok === false && r.kind === "formula-too-large";
+/** how many times `fn` calls the String method `name` */
+function calls(name, fn) {
+  const real = String.prototype[name];
+  let n = 0;
+  String.prototype[name] = function (...a) { n++; return real.apply(this, a); };
+  try { fn(); } finally { String.prototype[name] = real; }
+  return n;
+}
+
+test("limit: just under and at 5,000,000 units are answered; one over is red formula-too-large, in formulaRows and checkStep, both ops", async () => {
+  // 16 containsPhrase under one `or` over 1000 rows: 1000 x 18 nodes + 16 x chars / 8 = 18000 + 2 x chars
+  const where = several(16, { op: "containsPhrase", col: "S", phrase: "zz" });
+  const atLimit = (LIMIT - 18000) / 2;
+  for (const [chars, over] of [[atLimit - 1, 0], [atLimit, 0], [atLimit + 1, 2]]) {
+    const t = mk(["S"], Array.from({ length: 1000 }, (_, r) => ["a".repeat(Math.floor(chars / 1000) + (r < chars % 1000 ? 1 : 0))]));
+    for (const [check, claim] of [[F(where), { rows: [] }], [A(where), undefined]]) {
+      const rows = formulaRows(check, { t });
+      const step = await run(check, t, claim);
+      if (over) {
+        assert.ok(tooLarge(rows) && rows.rows === undefined, JSON.stringify(rows));
+        assert.equal(step.verdict, "red");
+        assert.deepEqual(step.gaps.map((g) => [g.kind, g.items, g.measured, g.limit]), [["formula-too-large", ["work"], LIMIT + over, LIMIT]]);
+        assert.equal(step.full.matches, undefined, "nothing partial");
+      } else {
+        assert.equal(rows.ok, true, `${chars}: ${rows.kind}`);
+        assert.ok(!kinds(step).includes("formula-too-large"), `${chars}`);
+      }
+    }
+  }
+  assert.match(renderGaps((await run(F(where), mk(["S"], Array.from({ length: 1000 }, () => ["a".repeat(3000)])), { rows: [] })).gaps), /formula over this table is over the work limit/);
+});
+
+test("limit: combining marks in a column read by containsPhrase are charged", () => {
+  const header = ["a", "b", "c", "d", "e", "f", "g", "h"];
+  const where = { op: "or", args: header.map((col) => ({ op: "containsPhrase", col, phrase: "zz" })) };
+  const table = (cell) => mk(header, Array.from({ length: 120 }, () => header.map(() => cell)));
+  const plain = "a".repeat(10_000);
+  const marks = ("a" + "\u0345\u0334".repeat(15)).repeat(323).slice(0, 10_000);
+  assert.equal(formulaRows(F(where), { t: table(plain) }).ok, true);
+  assert.ok(tooLarge(formulaRows(F(where), { t: table(marks) })));
+});
+
+test("limit: normal big jobs are not refused", () => {
+  // the estimate reads only cell LENGTHS, so blank cells of a 20-digit number's length cost the same estimate and no math
+  const cell = " ".repeat(22);
+  for (const [rows, K] of [[100_000, 2], [100_000, 5]]) {
+    const header = Array.from({ length: K }, (_, i) => `c${i}`);
+    let n = 0;
+    const tree = (d) => (d === 0 ? col(header[n++ % K]) : math(d % 2 ? "times" : "plus", tree(d - 1), tree(d - 1)));
+    const where = cmp("gt", tree(2), tree(2)); // 15 nodes
+    const r = formulaRows(F(where), { t: mk(header, Array.from({ length: rows }, () => header.map(() => cell))) });
+    assert.equal(r.ok, true, `${K} columns: ${r.kind}`);
+  }
+  const r = formulaRows(F(cmp("gt", col("c0"), col("c1"))), { t: mk(["c0", "c1"], Array.from({ length: 250_000 }, () => [cell, cell])) });
+  assert.equal(r.ok, true, r.kind);
+});
+
+test("limit: a column and an aggregate are charged once however many nodes name them", () => {
+  const t = mk(["A"], Array.from({ length: 100_000 }, () => [" ".repeat(30)])); // charged per node, both would be over
+  for (const leaf of [col("A"), { agg: "sum", column: "A" }]) {
+    const r = formulaRows(F(several(8, cmp("gt", leaf, num(0)))), { t });
+    assert.equal(r.ok, true, `${JSON.stringify(leaf)}: ${r.kind}`);
+  }
+});
+
+test("each cell is read and folded once per row, and each aggregate computed once, however many nodes name it", () => {
+  const t = mk(["A", "S"], Array.from({ length: 50 }, (_, i) => [String(i), `row ${i} late`]));
+  const leaves = [
+    ["trim", cmp("gt", col("A"), num(100))],
+    ["trim", cmp("gt", { agg: "average", column: "A" }, num(100))],
+    ["normalize", { op: "containsPhrase", col: "S", phrase: "zz" }],
+  ];
+  for (const [method, leaf] of leaves) {
+    const count = (n) => calls(method, () => assert.equal(formulaRows(F(several(n, leaf)), { t }).ok, true));
+    const one = count(1);
+    // validating the tree and folding a signed phrase cost a few calls per NODE; a second read per row would cost 50 or more
+    const eight = count(8);
+    assert.ok(eight - one < t.rows.length, `${method}: ${one} -> ${eight}`);
+  }
+});
+
+test("repeated aggregates and unreduced fractions keep their answers: negatives, divide by zero, blanks, unreadable cells, averages", () => {
+  const t = mk(["A", "B"], [
+    ["6", "3"], ["-6", "3"], ["6", "-4"], ["1", "0"], ["", "3"], ["x", "3"], ["0.1", "0.3"],
+  ]); // rows 2..8
+  const q = math("divide", col("A"), col("B"));
+  const get = (where, extra) => {
+    const { ok, rows, unknown, bad, value } = formulaRows(F(where, extra), { t });
+    assert.equal(ok, true);
+    return { rows, unknown, bad, value };
+  };
+  const bad = [{ row: 7, column: "A", kind: "unreadable" }, { row: 5, kind: "divide-by-zero" }];
+  // (q + q) * B == 2A, over fractions that are never reduced, one with a negative divisor
+  assert.deepEqual(get(cmp("eq", math("times", math("plus", q, q), col("B")), math("times", num(2), col("A")))), { rows: [2, 3, 4, 8], unknown: [5, 6, 7], bad, value: undefined });
+  assert.deepEqual(get(cmp("lt", math("divide", q, math("minus", num(0), q)), num(0))).rows, [2, 3, 4, 8], "q / -q is -1");
+  // two aggregates of one column and one of another stay apart; the same one named twice agrees with itself
+  const only = mk(["A", "B"], [["1", "10"], ["-2", "20"], ["", "30"], ["2", "-60"]]);
+  const agg = (fn, column) => ({ agg: fn, column });
+  const rows = (where) => formulaRows(F(where), { t: only }).rows;
+  assert.deepEqual(rows(cmp("eq", math("plus", agg("average", "A"), agg("average", "A")), math("divide", num(2), num(3)))), [2, 3, 4, 5]);
+  assert.deepEqual(rows(cmp("eq", math("minus", agg("sum", "A"), agg("min", "A")), num(3))), [2, 3, 4, 5]);
+  assert.deepEqual(rows(cmp("eq", math("plus", agg("sum", "A"), agg("sum", "B")), num(1))), [2, 3, 4, 5]);
+  assert.deepEqual(rows(cmp("eq", agg("count", "A"), math("minus", { agg: "count" }, num(1)))), [2, 3, 4, 5]);
+  // an average of matching rows, negative and non-terminating
+  assert.equal(get(cmp("lt", col("B"), num(0)), { aggregate: { fn: "average", column: "B" } }).value, -4);
+  assert.equal(formulaRows(F(cmp("lt", col("A"), num(2)), { aggregate: { fn: "average", column: "A" } }), { t: only }).value, -0.5);
+  // an unreadable cell inside a repeated aggregate is listed once
+  const u = formulaRows(F(several(3, cmp("gt", agg("sum", "A"), num(0)))), { t });
+  assert.deepEqual(u.bad, [{ row: 7, column: "A", kind: "unreadable" }]);
+});

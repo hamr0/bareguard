@@ -12,8 +12,9 @@
 import { createHash } from "node:crypto";
 import { EN_MONTHS_3, MONTH_LANGS, RE_ISO, isRealDay } from "./rubric-months.js";
 import { isNonArrayObject } from "./plain-object.js";
-import { parseGrammar, decToString } from "./rubric-decimal.js";
-import { checkFormula, evalFormula, ratOfDec, ratOfInt, addDecimalRat, divRat, compareRat, ratToNumber, BLANK, BAD, PERCENT_AS } from "./rubric-formula.js";
+import { parseGrammar, decToString, plainDecimal } from "./rubric-decimal.js";
+import { foldCarry } from "./rubric-carry.js";
+import { checkFormula, evalFormula, ratOfDec, ratOfInt, addDecimalRat, averageRat, compareRat, ratToNumber, BLANK, BAD, PERCENT_AS } from "./rubric-formula.js";
 
 // --- constants ---------------------------------------------------------------
 
@@ -32,6 +33,15 @@ const MAX_CONDS = 20;
 const MAX_BANDS = 20;
 const MAX_KEYS = 1000; // exceptKeys / columns lists
 const FORMULA_MAX_DIGITS = 400; // of one number cell read by a formula (finite doubles end near 309): bounds the exact math
+// The formula work limit (RULED #93 amendment, `formulaWork`). One unit is about one simple tree node on one row.
+const FORMULA_MAX_WORK = 5_000_000;
+const FORMULA_DIGITS_PER_UNIT = 100; // exact math slows as numbers grow: every 100 digits a node can hold cost one more unit
+const FORMULA_SHORT_DIGITS = 6; // the digits of a day number or a row count
+const FORMULA_READ_UNITS = 3; // turning one cell into a number or a date, whatever its length
+const FORMULA_CHARS_PER_READ = 12; // the part of a read that grows with the cell's length
+const FORMULA_CHARS_PER_ADD = 3; // that part inside an aggregate, where long cells also make a long running sum
+const FORMULA_CHARS_PER_PHRASE = 8; // one containsPhrase node folds and scans its column's text
+const FORMULA_MARKS_PER_UNIT = 2; // NFC reorders combining marks: far dearer per character than other text
 const MONEY_TOL = 0.005; // default absolute tolerance of a float op: a claim rounded to cents is green, a cent off is red
 const FLOAT_SLACK = 1e-9; // relative slack for float noise only
 
@@ -153,8 +163,8 @@ class Stop extends Error { // the instrument cannot measure: stopped
 class Bad extends Error { // the claim (or a cell the worker produced) is bad: red
   constructor(kind, detail) { super(kind); this.kind = kind; this.detail = detail; }
 }
-class Big extends Error { // over a size cap: red
-  constructor(measured, limit, what) { super("table-too-large"); this.measured = measured; this.limit = limit; this.what = what; }
+class Big extends Error { // over a size cap or the formula work limit: red
+  constructor(measured, limit, what, kind = "table-too-large") { super(kind); this.kind = kind; this.measured = measured; this.limit = limit; this.what = what; }
 }
 
 // --- the op table --------------------------------------------------------------
@@ -979,8 +989,90 @@ function exactAggregate(fn, column, rows, idx, dec) {
     else value = addDecimalRat(value, v);
   }
   if (fn === "sum") value ??= ratOfInt(0);
-  else if (fn === "average" && value !== null) value = divRat(value, ratOfInt(n));
+  else if (fn === "average" && value !== null) value = averageRat(value, n);
   return { value, unreadable };
+}
+
+/** One name per distinct aggregate: nodes with the same `fn` and `column` are computed, and counted, once. */
+const aggKey = (fn, column) => JSON.stringify([fn, column]);
+
+/** UTF-16 units of combining marks in column `i` over `rows`. */
+function markUnits(rows, i) {
+  let units = 0;
+  for (const r of rows) {
+    for (const run of r.cells[i].match(/\p{M}+/gu) ?? []) units += run.length;
+  }
+  return units;
+}
+
+/**
+ * The work of a formula check, estimated BEFORE any of its math from the tree and the cells' lengths, never a clock. Each row pays for
+ * every node, more for long numbers (an unreduced result has at most the digits of its operands together). Each column read as a
+ * number or a date, and each distinct aggregate, pays once over the rows; `containsPhrase` pays for its column's text.
+ * @param {any} plan @param {any[]} scope the rows in range @param {Map<string, number>} idx column name -> index
+ */
+function formulaWork(plan, scope, idx) {
+  const rows = scope.length;
+  const dates = new Set((plan.dateFormats ?? []).map((e) => e.column));
+  const columns = new Map(); // name -> { digits, chars }, measured once
+  const measure = (name) => {
+    let m = columns.get(name);
+    if (m === undefined) {
+      const i = /** @type {number} */ (idx.get(name));
+      let longest = 0;
+      let chars = 0;
+      for (const r of scope) {
+        const n = r.cells[i].length;
+        chars += n;
+        if (n > longest) longest = n;
+      }
+      columns.set(name, (m = { digits: Math.min(longest, FORMULA_MAX_DIGITS), chars }));
+    }
+    return m;
+  };
+  const reads = new Set(); // columns read as a number or a date
+  const phraseColumns = new Set();
+  const aggregates = new Map(); // key -> that aggregate's work
+  const addAggregate = (key, fn, column) => {
+    if (column === undefined) aggregates.set(key, rows);
+    else if (fn === "count") aggregates.set(key, rows + measure(column).chars / FORMULA_CHARS_PER_READ);
+    else aggregates.set(key, rows * FORMULA_READ_UNITS + measure(column).chars / FORMULA_CHARS_PER_ADD);
+  };
+  let perRow = 1;
+  let phraseChars = 0;
+  /** Adds the node to `perRow`; returns how many digits its value can have. */
+  const walk = (node) => {
+    let digits = 0;
+    const op = node.op;
+    if (op === "containsPhrase") {
+      phraseColumns.add(node.col);
+      phraseChars += measure(node.col).chars;
+    } else if (op === "equals" || op === "isEmpty") {
+      // the node alone
+    } else if (op !== undefined) {
+      for (const child of node.args ?? [node.arg, node.left, node.right, node.from, node.to, node.pct, node.of]) {
+        if (child !== undefined) digits += walk(child);
+      }
+    } else if (node.col !== undefined) {
+      reads.add(node.col);
+      digits = dates.has(node.col) ? FORMULA_SHORT_DIGITS : measure(node.col).digits;
+    } else if (node.agg !== undefined) {
+      addAggregate(aggKey(node.agg, node.column), node.agg, node.column);
+      digits = node.agg === "count" ? FORMULA_SHORT_DIGITS : measure(node.column).digits;
+    } else if (node.date !== undefined) digits = FORMULA_SHORT_DIGITS;
+    else digits = plainDecimal(node.num ?? node.percent).length;
+    perRow += 1 + digits / FORMULA_DIGITS_PER_UNIT;
+    return digits;
+  };
+  if (plan.where !== undefined) walk(plan.where);
+  // the top-level aggregate runs over the matching rows, at most the rows in range
+  if (plan.aggregate !== undefined) addAggregate("top", plan.aggregate.fn, plan.aggregate.column);
+
+  let work = rows * perRow + phraseChars / FORMULA_CHARS_PER_PHRASE;
+  for (const name of reads) work += rows * FORMULA_READ_UNITS + measure(name).chars / FORMULA_CHARS_PER_READ;
+  for (const w of aggregates.values()) work += w;
+  for (const name of phraseColumns) work += markUnits(scope, /** @type {number} */ (idx.get(name))) / FORMULA_MARKS_PER_UNIT;
+  return Math.ceil(work);
 }
 
 /**
@@ -988,40 +1080,67 @@ function exactAggregate(fn, column, rows, idx, dec) {
  * `unknown` = where it is unknown, `failed` = the rows `formulaAll` reports, `agg` = the top-level aggregate over `rows`.
  * `badCells` ("row:column") and `divRows` = what is BAD and DECIDES: the unreadable cells and the rows dividing by zero behind an
  * unknown row (a bad value in a branch another side decides is not listed), plus unreadable cells of the top-level aggregate. Any of
- * them makes the check red, as an unreadable cell in a `where` condition does. Blank cells are never listed.
+ * them makes the check red, as an unreadable cell in a `where` condition does. Blank cells are never listed. Over the work limit it
+ * throws `Big` before any math.
  */
 function runFormula(t, plan) {
   const idx = new Map();
   for (const name of formulaUse(plan).all) idx.set(name, colIdx(t, name)); // an unknown column is stopped, whether or not a row reads it
   const scope = scoped(t, plan);
-  const leaves = new Map(); // { agg } node -> its value, computed once
+  const work = formulaWork(plan, scope, idx);
+  if (work > FORMULA_MAX_WORK) throw new Big(work, FORMULA_MAX_WORK, "work", "formula-too-large");
+  const leaves = new Map(); // { agg } node -> its value
+  const aggregates = new Map(); // aggKey -> the same value, computed once however many nodes name it
+  // one read per row and column, however many nodes name it (rows are evaluated one at a time)
+  const perCell = (read) => {
+    const last = new Map(); // column -> { row, v }
+    return (col, row) => {
+      let hit = last.get(col);
+      if (hit === undefined) last.set(col, (hit = { row: null, v: undefined }));
+      if (hit.row !== row) {
+        hit.v = read(row.cells[idx.get(col)], col);
+        hit.row = row;
+      }
+      return hit.v;
+    };
+  };
+  const numberAt = perCell((s, col) => {
+    if (isBlank(s)) return BLANK;
+    const d = readCellDecimal(s, decOf(plan, col));
+    return d !== null ? ratOfDec(d) : BAD;
+  });
+  const dateAt = perCell((s, col) => {
+    if (isBlank(s)) return BLANK;
+    const d = readCellDate(s, fmtOf(plan, col));
+    return d !== null ? ratOfInt(d) : BAD;
+  });
   const env = {
     bad: /** @type {any[]} */ ([]), // this row's BAD sources: "row:column", a row number (divide by zero), or an { agg } leaf's cell list
     dates: new Set((plan.dateFormats ?? []).map((e) => e.column)),
     percentAs: new Map((plan.percentColumns ?? []).map((e) => [e.column, e.as])),
     text: (col, row) => row.cells[idx.get(col)],
+    blank: perCell((s) => isBlank(s)),
+    folded: perCell((s) => foldCarry(s)),
     number(col, row) {
-      const s = row.cells[idx.get(col)];
-      if (isBlank(s)) return BLANK;
-      const d = readCellDecimal(s, decOf(plan, col));
-      if (d !== null) return ratOfDec(d);
-      this.bad.push(`${row.rowNumber}:${col}`);
-      return BAD;
+      const v = numberAt(col, row);
+      if (v === BAD) this.bad.push(`${row.rowNumber}:${col}`);
+      return v;
     },
     date(col, row) {
-      const s = row.cells[idx.get(col)];
-      if (isBlank(s)) return BLANK;
-      const d = readCellDate(s, fmtOf(plan, col));
-      if (d !== null) return ratOfInt(d);
-      this.bad.push(`${row.rowNumber}:${col}`);
-      return BAD;
+      const v = dateAt(col, row);
+      if (v === BAD) this.bad.push(`${row.rowNumber}:${col}`);
+      return v;
     },
     day: (iso) => ratOfInt(/** @type {number} */ (readIso(iso))),
     agg(node) {
       let v = leaves.get(node);
       if (v === undefined) {
-        const a = exactAggregate(node.agg, node.column, scope, idx, decOf(plan, node.column));
-        v = a.unreadable.length ? { mask: BAD, cells: a.unreadable } : { mask: a.value ?? BLANK };
+        const key = aggKey(node.agg, node.column);
+        v = aggregates.get(key);
+        if (v === undefined) {
+          const a = exactAggregate(node.agg, node.column, scope, idx, decOf(plan, node.column));
+          aggregates.set(key, (v = a.unreadable.length ? { mask: BAD, cells: a.unreadable } : { mask: a.value ?? BLANK }));
+        }
         leaves.set(node, v);
       }
       if (v.cells !== undefined) this.bad.push(v.cells); // the list itself, expanded once at the end (never per row)
@@ -1720,7 +1839,7 @@ export function tableShaOf(raw) {
  * The body of `formulaRows` (rubric.js), which hands in `c` already copied by createRubric's own `snapshot`: the ONE gate on a check's
  * shape and depth, so the two cannot accept different trees. Never throws.
  * @param {any} c @param {any} tables @param {any} [inputs]
- * @returns {{ ok: true, rows: number[], unknown: number[], bad: ({row: number, column: string, kind: "unreadable"}|{row: number, kind: "divide-by-zero"})[], value?: number } | { ok: false, kind: "table-invalid"|"sha-mismatch"|"check-invalid" }}
+ * @returns {{ ok: true, rows: number[], unknown: number[], bad: ({row: number, column: string, kind: "unreadable"}|{row: number, kind: "divide-by-zero"})[], value?: number } | { ok: false, kind: "table-invalid"|"sha-mismatch"|"check-invalid"|"formula-too-large" }}
  */
 export function formulaRowsOf(c, tables, inputs) {
   try {
@@ -1743,8 +1862,8 @@ export function formulaRowsOf(c, tables, inputs) {
     ];
     const value = agg === null || agg.value === null || bad.length ? NaN : ratToNumber(agg.value);
     return { ok: true, rows, unknown, bad, ...(Number.isFinite(value) ? { value } : {}) };
-  } catch {
-    return { ok: false, kind: "check-invalid" };
+  } catch (e) {
+    return { ok: false, kind: e instanceof Big ? "formula-too-large" : "check-invalid" };
   }
 }
 
@@ -1808,7 +1927,7 @@ export function evaluate(rule, check, env) {
     else runDiff(check, env, ctx);
   } catch (e) {
     if (e instanceof Bad) gap(ctx, e.kind, [clip(String(e.detail))]);
-    else if (e instanceof Big) gap(ctx, "table-too-large", [e.what], { measured: e.measured, limit: e.limit });
+    else if (e instanceof Big) gap(ctx, e.kind, [e.what], { measured: e.measured, limit: e.limit });
     else if (e instanceof Stop) stopped = { kind: e.kind, detail: e.detail, ...(e.sha ? { sha: true } : {}) };
     else stopped = { kind: "exception", detail: clip(e instanceof Error ? e.message : "unexpected error", 200) };
   }
@@ -1823,7 +1942,7 @@ export function evaluate(rule, check, env) {
 }
 
 /** Gap kinds that say the TABLE (not the claim) is the problem; they sort first. */
-const DATA_KINDS = new Set(["unreadable-cell", "empty-operand", "result-empty", "div-zero", "no-values", "no-rows-checked", "no-band", "lookup-unreadable", "lookup-not-unique", "value-overflow", "key-not-unique", "fewer-than-n", "table-too-large"]);
+const DATA_KINDS = new Set(["unreadable-cell", "empty-operand", "result-empty", "div-zero", "no-values", "no-rows-checked", "no-band", "lookup-unreadable", "lookup-not-unique", "value-overflow", "key-not-unique", "fewer-than-n", "table-too-large", "formula-too-large"]);
 
 /** Gap kinds minted by this module (the renderer's list; each has its own name, Law 12). */
 export const CELLS_GAP_KINDS = Object.freeze({
@@ -1870,6 +1989,7 @@ export const CELLS_GAP_KINDS = Object.freeze({
   "key-not-unique": "blank or repeated keys",
   "column-not-new-or-changed": "result column is neither new nor changed",
   "table-too-large": "table is over the size cap",
+  "formula-too-large": "formula over this table is over the work limit",
   "claim-missing": "claim field is missing",
   "claim-malformed": "claim is malformed",
   "claim-unreadable": "claim is unreadable",

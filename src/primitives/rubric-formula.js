@@ -223,7 +223,8 @@ const gcd = (a, b) => {
   while (y) [x, y] = [y, x % y];
   return x;
 };
-// Fractions are reduced only once a denominator passes this: a gcd on every cell was the main cost, and compares cross-multiply anyway.
+// A cell or a running sum is reduced only once its denominator passes this: a gcd on every cell was the main cost. Math in the tree is
+// never reduced (at most MAX_NODES steps, and compares cross-multiply); an average's one divide is.
 const REDUCE_OVER = 1n << 64n;
 // gcd(n, d) for d = 2^x * 5^y (a cell, or a sum of cells): each common factor is a 2 or a 5, so it shows in the remainders mod 10^18.
 // The same result as `gcd`, without its long walk down two long numbers on every row of a sum holding one long-decimal cell.
@@ -236,19 +237,24 @@ function decimalGcd(n, d) {
     g *= c; n /= c; d /= c;
   }
 }
-/** A fraction; `d` must be > 0, and 2^x * 5^y when `common` is `decimalGcd`. @param {bigint} n @param {bigint} [d] @returns {Rat} */
-function rat(n, d = 1n, common = gcd) {
-  if (d > REDUCE_OVER) {
+/**
+ * A fraction; `d` must be > 0, and 2^x * 5^y when `common` is `decimalGcd`. Without `common` it is left unreduced.
+ * @param {bigint} n @param {bigint} [d] @param {(n: bigint, d: bigint) => bigint} [common] @returns {Rat}
+ */
+function rat(n, d = 1n, common) {
+  if (common !== undefined && d > REDUCE_OVER) {
     const g = common(n, d);
     if (g > 1n) { n /= g; d /= g; }
   }
   return { n, d };
 }
 /** @typedef {{n: bigint, d: bigint}} Rat */
+const POW10 = []; // 10^k by k, built once; k is at most the digits of one cell or one signed number
 /** An exact decimal `{neg, int, frac}` (rubric-decimal.js) as a fraction. */
 export function ratOfDec(dec) {
   const n = BigInt(dec.int + dec.frac);
-  return rat(dec.neg ? -n : n, 10n ** BigInt(dec.frac.length), decimalGcd);
+  const k = dec.frac.length;
+  return rat(dec.neg ? -n : n, (POW10[k] ??= 10n ** BigInt(k)), decimalGcd);
 }
 /** A finite JS number as the fraction of its shortest decimal form (0.1 is exactly one tenth). */
 export function ratOfNumber(v) {
@@ -263,8 +269,10 @@ export const ratOfInt = (i) => ({ n: BigInt(i), d: 1n });
 export const addRat = (a, b, common) => (a.d === b.d ? rat(a.n + b.n, a.d, common) : rat(a.n * b.d + b.n * a.d, a.d * b.d, common));
 /** `addRat` for two decimals (cells, or sums of cells), the running sum of a column. @param {Rat} a @param {Rat} b */
 export const addDecimalRat = (a, b) => addRat(a, b, decimalGcd);
-/** @param {Rat} a @param {Rat} b */
-export const divRat = (a, b) => (b.n < 0n ? rat(-a.n * b.d, a.d * -b.n) : rat(a.n * b.d, a.d * b.n));
+/** @param {Rat} a @param {Rat} b @param {(n: bigint, d: bigint) => bigint} [common] */
+const divRat = (a, b, common) => (b.n < 0n ? rat(-a.n * b.d, a.d * -b.n, common) : rat(a.n * b.d, a.d * b.n, common));
+/** A column's sum over its count, reduced by the full gcd: computed once and read as a number. @param {Rat} sum @param {number} count */
+export const averageRat = (sum, count) => divRat(sum, ratOfInt(count), gcd);
 /** @param {Rat} a @param {Rat} b */
 const subRat = (a, b) => addRat(a, { n: -b.n, d: b.d });
 /** @param {Rat} a @param {Rat} b */
@@ -327,7 +335,8 @@ function value(node, row, env) {
 
 /**
  * A boolean node on one row: true, false, or UNKNOWN as a BLANK / BAD mask (Kleene: false decides `and`, true decides `or`;
- * `not` of unknown is unknown). `env` as in `value`, plus `text(col, row)` (the raw cell) and `percentAs` (column -> "fraction"|"points").
+ * `not` of unknown is unknown). `env` as in `value`, plus `text(col, row)` (the raw cell), `blank(col, row)`, `folded(col, row)`
+ * (`foldCarry` of the cell) and `percentAs` (column -> "fraction"|"points").
  * @returns {boolean|number}
  */
 export function evalFormula(node, row, env) {
@@ -349,11 +358,10 @@ export function evalFormula(node, row, env) {
     const r = evalFormula(node.arg, row, env);
     return typeof r === "number" ? r : !r;
   }
-  if (op === "isEmpty") return env.text(node.col, row).trim() === "";
+  if (op === "isEmpty") return env.blank(node.col, row);
   if (op === "equals" || op === "containsPhrase") {
-    const s = env.text(node.col, row);
-    if (s.trim() === "") return BLANK;
-    return op === "equals" ? s === node.text : carriesOnEdges(foldCarry(s), literal(node, node.phrase, foldCarry));
+    if (env.blank(node.col, row)) return BLANK;
+    return op === "equals" ? env.text(node.col, row) === node.text : carriesOnEdges(env.folded(node.col, row), literal(node, node.phrase, foldCarry));
   }
   const side = (n, other) => {
     if (n.percent === undefined) return value(n, row, env);
