@@ -530,8 +530,35 @@ test("groundedLiterals: never throws on a hostile tree", () => {
 
 // --- drafter surface ------------------------------------------------------------------------------------
 
+test("checkSchema without formula: true is exactly the 0.44.0 output (pin generated from main by git archive)", () => {
+  const pin = JSON.parse(fs.readFileSync(new URL("./fixtures/check-schema-0.44.0.json", import.meta.url), "utf8"));
+  const args = { rules: ["cells", "table"], columns: ["A", "B"], tables: ["t"] };
+  for (const extra of [{}, { formula: false }, { formula: undefined }]) {
+    const s = checkSchema({ ...args, ...extra });
+    assert.deepEqual(s, pin, JSON.stringify(extra));
+    assert.equal(JSON.stringify(s), JSON.stringify(pin), "key order too");
+  }
+  assert.notDeepEqual(checkSchema({ ...args, formula: true }), pin);
+  for (const formula of [1, "true", null]) assert.throws(() => checkSchema({ ...args, formula }), /formula must be a boolean/);
+});
+
+test("checkSchema formula: true validates every bareloop fixture check, trees included", () => {
+  const fx = JSON.parse(fs.readFileSync(new URL("./fixtures/formula-bareloop.json", import.meta.url), "utf8"));
+  let trees = 0;
+  for (const job of fx.jobs) {
+    const s = checkSchema({ rules: ["cells", "table"], columns: job.table.header, tables: ["t"], formula: true });
+    for (const rule of job.rules) {
+      for (const check of [rule.ref, ...rule.replies]) {
+        assert.deepEqual(validate(s, check), [], check.id);
+        if (check.where) trees++;
+      }
+    }
+  }
+  assert.ok(trees >= 80, `${trees}`);
+});
+
 test("checkSchema offers the tree: what it accepts createRubric accepts, and it refuses the listed misshapes", () => {
-  const s = checkSchema({ rules: ["cells", "table"], columns: ["A", "B", "S", "P"], tables: ["t"] });
+  const s = checkSchema({ rules: ["cells", "table"], columns: ["A", "B", "S", "P"], tables: ["t"], formula: true });
   const good = [
     F(and(gt("A", 1), not({ op: "isEmpty", col: "B" }))),
     F(cmp("gt", col("P"), { percent: 5 }), { percentColumns: [{ column: "P", as: "points" }] }),

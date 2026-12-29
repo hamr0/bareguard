@@ -327,6 +327,7 @@ test("checkSchema: every vocabulary field of the rules is a property; column enu
     assert.equal(s.additionalProperties, false);
     const want = new Set(["id", "rule"]);
     for (const r of rules) for (const k of Object.keys(V.rules[r].fields)) want.add(k);
+    for (const k of ["aggregate", "percentColumns", "lang"]) want.delete(k); // formula only (`formula: true`, rubric-formula.test.js)
     assert.deepEqual(new Set(Object.keys(s.properties)), want, rules.join("+"));
     assert.deepEqual(s.properties.table.enum, ["t"]);
     assert.deepEqual(s.properties.rule.enum, rules);
@@ -349,7 +350,7 @@ test("checkSchema: every vocabulary field of the rules is a property; column enu
   }
   const cellsOps = Object.keys(V.rules.cells.ops);
   const tableOps = Object.keys(V.rules.table.ops);
-  assert.deepEqual(checkSchema({ rules: ["cells", "table"], columns: HEADER, tables: ["t"] }).properties.op.enum, [...new Set([...cellsOps, ...tableOps])]); // rowCount is in both rules: one enum entry
+  assert.deepEqual(checkSchema({ rules: ["cells", "table"], columns: HEADER, tables: ["t"] }).properties.op.enum, [...new Set([...cellsOps, ...tableOps])].filter((o) => o !== "formula" && o !== "formulaAll")); // rowCount is in both rules: one enum entry
   assert.ok(!JSON.stringify(checkSchema({ rules: ["cells", "table"], columns: HEADER, tables: ["t"] })).includes("oneOf"));
 });
 
@@ -376,8 +377,9 @@ test("checkSchema: every op's worked example validates under the schema AND crea
   for (const rule of ["cells", "table"]) {
     for (const rules of [[rule], ["cells", "table"]]) {
       const s = checkSchema({ rules, columns: HEADER, tables: ["t"] });
+      const withTree = checkSchema({ rules, columns: HEADER, tables: ["t"], formula: true }); // the formula ops are offered only when asked
       for (const e of examples.filter((x) => x.rule === rule)) {
-        assert.deepEqual(validate(s, e.check), [], `${rules.join("+")} ${e.op}`);
+        assert.deepEqual(validate(/^formula/.test(e.op) ? withTree : s, e.check), [], `${rules.join("+")} ${e.op}`);
         createRubric(specOf([e.check])); // accepted
       }
     }
@@ -676,7 +678,6 @@ const keywordsOf = (schema) => {
     if (s === null || typeof s !== "object") return;
     for (const [k, v] of Object.entries(s)) {
       if (k === "properties") Object.values(v).forEach(walk);
-      else if (k === "$defs") { out.add(k); Object.values(v).forEach(walk); }
       else {
         out.add(k);
         if (["items", "additionalProperties", "anyOf", "propertyNames"].includes(k)) walk(v);
@@ -693,7 +694,7 @@ test("claimSchema / checkSchema: the JSON-schema keywords they emit are exactly 
   assert.deepEqual([...claimKw].sort(), ["additionalProperties", "anyOf", "description", "items", "minProperties", "minimum", "propertyNames", "pattern", "required", "type"].sort());
   const checkKw = new Set();
   for (const rules of [["cells"], ["table"], ["cells", "table"]]) keywordsOf(checkSchema({ rules, columns: HEADER, tables: ["t", "a"] })).forEach((k) => checkKw.add(k));
-  assert.deepEqual([...checkKw].sort(), ["$defs", "$ref", "additionalProperties", "anyOf", "description", "enum", "items", "maxItems", "maxLength", "minItems", "minLength", "minimum", "required", "type"]);
+  assert.deepEqual([...checkKw].sort(), ["additionalProperties", "anyOf", "description", "enum", "items", "maxItems", "maxLength", "minItems", "minLength", "minimum", "required", "type"]);
 });
 
 test("checkTables: every refused check is surfaced in one call, non-cells and non-object entries included, in check order", () => {
