@@ -164,8 +164,8 @@ function earlierNumber(pieces, m, j) {
  * Read ONE number out of `raw` by the signed `quantity` plan `{ units, comma }` (`units`: arrays of pieces; empty = the token rule), or
  * null (red `bad-number`). Unit signed: every occurrence of a signed unit (a run of cleaned pieces, whole pieces, case-sensitive) needs a
  * clean number as the cleaned piece just before it; no occurrence, a bad one, or two different values is null; the same value twice is one.
- * No unit: pieces with a letter are text, pieces without a digit are skipped, a piece with a digit and no letter must be a clean number,
- * and exactly one such piece must exist.
+ * No unit: each piece is cleaned the same way; pieces with a letter are text, pieces without a digit are skipped, a piece with a digit
+ * and no letter must be a clean number, and exactly one such piece must exist.
  */
 function readQuantity(raw, q) {
   if (raw.length > READ_CAP) return null;
@@ -174,7 +174,8 @@ function readQuantity(raw, q) {
   const pieces = t.split(" ");
   if (q.units.length === 0) {
     let found = null;
-    for (const w of pieces) {
+    for (const piece of pieces) {
+      const w = cleanPiece(piece);
       if (HAS_LETTER.test(w) || !HAS_DIGIT.test(w)) continue;
       const n = readQtyNumber(w, q.comma);
       if (n === null || found !== null) return null;
