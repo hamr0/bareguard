@@ -347,7 +347,7 @@ test("every op of cells, table and diff: a column is accepted in `decimals` if a
   let pairs = 0;
   for (const rule of ["cells", "table", "diff"]) {
     for (const [op, d] of Object.entries(rubricVocabulary.rules[rule].ops)) {
-      // formula ops: an unreadable cell is UNKNOWN, not an `unreadable-cell` gap, so this detector cannot see the read; pinned in rubric-formula.test.js
+      // formula ops take a tree, not this file's condition lists: their reads (and `unreadable-cell`) are pinned in rubric-formula.test.js
       if (op === "formula" || op === "formulaAll") continue;
       let opBuilt = 0, opAccepted = 0, opPairs = 0;
       for (const check of formsOf(rule, op, d)) {

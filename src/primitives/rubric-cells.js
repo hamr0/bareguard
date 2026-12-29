@@ -987,6 +987,9 @@ function exactAggregate(fn, column, rows, idx, dec) {
 /**
  * Run a validated formula check over a table snapshot. `rows` = the rows where the tree is TRUE (every row in range without `where`),
  * `unknown` = where it is unknown, `failed` = the rows `formulaAll` reports, `agg` = the top-level aggregate over `rows`.
+ * `badCells` ("row:column") and `divRows` = what is BAD and DECIDES: the unreadable cells and the rows dividing by zero behind an
+ * unknown row (a bad value in a branch another side decides is not listed), plus unreadable cells of the top-level aggregate. Any of
+ * them makes the check red, as an unreadable cell in a `where` condition does. Blank cells are never listed.
  */
 function runFormula(t, plan) {
   const idx = new Map();
@@ -994,6 +997,7 @@ function runFormula(t, plan) {
   const scope = scoped(t, plan);
   const leaves = new Map(); // { agg } node -> its value, computed once
   const env = {
+    bad: /** @type {any[]} */ ([]), // this row's BAD sources: "row:column", a row number (divide by zero), or an { agg } leaf's cell list
     dates: new Set((plan.dateFormats ?? []).map((e) => e.column)),
     percentAs: new Map((plan.percentColumns ?? []).map((e) => [e.column, e.as])),
     text: (col, row) => row.cells[idx.get(col)],
@@ -1001,42 +1005,62 @@ function runFormula(t, plan) {
       const s = row.cells[idx.get(col)];
       if (isBlank(s)) return BLANK;
       const d = readCellDecimal(s, decOf(plan, col));
-      return d === null ? BAD : ratOfDec(d);
+      if (d !== null) return ratOfDec(d);
+      this.bad.push(`${row.rowNumber}:${col}`);
+      return BAD;
     },
     date(col, row) {
       const s = row.cells[idx.get(col)];
       if (isBlank(s)) return BLANK;
       const d = readCellDate(s, fmtOf(plan, col));
-      return d === null ? BAD : ratOfInt(d);
+      if (d !== null) return ratOfInt(d);
+      this.bad.push(`${row.rowNumber}:${col}`);
+      return BAD;
     },
     day: (iso) => ratOfInt(/** @type {number} */ (readIso(iso))),
     agg(node) {
       let v = leaves.get(node);
       if (v === undefined) {
         const a = exactAggregate(node.agg, node.column, scope, idx, decOf(plan, node.column));
-        v = a.unreadable.length ? BAD : a.value ?? BLANK;
+        v = a.unreadable.length ? { mask: BAD, cells: a.unreadable } : { mask: a.value ?? BLANK };
         leaves.set(node, v);
       }
-      return v;
+      if (v.cells !== undefined) this.bad.push(v.cells); // the list itself, expanded once at the end (never per row)
+      return v.mask;
     },
   };
   const rows = [];
   const unknown = [];
   const failed = [];
   const matched = [];
+  const badCells = new Set();
+  const badLists = new Set();
+  const divRows = new Set();
   for (const r of scope) {
+    env.bad.length = 0;
     const got = plan.where === undefined ? true : evalFormula(plan.where, r, env);
     if (got === true) {
       rows.push(r.rowNumber);
       matched.push(r);
       continue;
     }
-    if (got !== false) unknown.push(r.rowNumber);
+    if (got !== false) {
+      unknown.push(r.rowNumber);
+      if (got & BAD) for (const e of env.bad) (typeof e === "number" ? divRows : typeof e === "string" ? badCells : badLists).add(e);
+    }
     // allowEmpty excuses a row only when nothing but blanks made it unknown (an unreadable cell or a divide by zero never)
     if (!(got === BLANK && plan.allowEmpty === true)) failed.push(r.rowNumber);
   }
   const a = plan.aggregate;
-  return { rows, unknown, failed, agg: a === undefined ? null : exactAggregate(a.fn, a.column, matched, idx, decOf(plan, a.column)) };
+  const agg = a === undefined ? null : exactAggregate(a.fn, a.column, matched, idx, decOf(plan, a.column));
+  if (agg !== null) badLists.add(agg.unreadable);
+  for (const list of badLists) for (const cell of list) badCells.add(cell);
+  const at = (cell) => {
+    const colon = cell.indexOf(":");
+    return [+cell.slice(0, colon), /** @type {number} */ (idx.get(cell.slice(colon + 1)))];
+  };
+  const sorted = [...badCells].sort((x, y) => at(x)[0] - at(y)[0] || at(x)[1] - at(y)[1]);
+  return { rows, unknown, failed, agg, badCells: sorted, divRows: [...divRows].sort((x, y) => x - y) };
 }
 
 // --- the cells ops ---------------------------------------------------------------------
@@ -1378,6 +1402,8 @@ function runCells(plan, env, ctx) {
     case "formula": {
       const r = runFormula(t, plan);
       ctx.matches = { rows: r.rows, unknown: r.unknown };
+      for (const cell of r.badCells) unread(ctx, cell);
+      if (r.divRows.length) gap(ctx, "div-zero", r.divRows);
       const claim = claimOf(["value", "rows"]);
       const { agg } = r;
       // both forms in one claim is ambiguous: red claim-malformed pointing at the one this check does not read
@@ -1387,7 +1413,6 @@ function runCells(plan, env, ctx) {
         compareRowSets(ctx, claimRowList(need(claim, "rows"), "rows"), r.rows);
         return;
       }
-      for (const cell of agg.unreadable) unread(ctx, cell);
       const c = scalar(claim);
       if (agg.value === null) return gap(ctx, "no-values");
       const count = plan.aggregate.fn === "count";
@@ -1537,6 +1562,8 @@ function runTable(plan, env, ctx) {
   if (op === "formulaAll") {
     const r = runFormula(t, plan);
     ctx.matches = { rows: r.rows, unknown: r.unknown };
+    for (const cell of r.badCells) unread(ctx, cell);
+    if (r.divRows.length) gap(ctx, "div-zero", r.divRows);
     if (r.failed.length) gap(ctx, "formula-failed", r.failed);
     return;
   }
@@ -1694,7 +1721,7 @@ export function tableShaOf(raw) {
  * The body of `formulaRows` (rubric.js), which hands in `c` already copied by createRubric's own `snapshot`: the ONE gate on a check's
  * shape and depth, so the two cannot accept different trees. Never throws.
  * @param {any} c @param {any} tables @param {any} [inputs]
- * @returns {{ ok: true, rows: number[], unknown: number[], value?: number } | { ok: false, kind: "table-invalid"|"sha-mismatch"|"check-invalid" }}
+ * @returns {{ ok: true, rows: number[], unknown: number[], bad: ({row: number, column: string, kind: "unreadable"}|{row: number, kind: "divide-by-zero"})[], value?: number } | { ok: false, kind: "table-invalid"|"sha-mismatch"|"check-invalid" }}
  */
 export function formulaRowsOf(c, tables, inputs) {
   try {
@@ -1710,9 +1737,13 @@ export function formulaRowsOf(c, tables, inputs) {
       const want = inputs.find((i) => i.name === c.table)?.sha256;
       if (want !== undefined && canonTableSha(t) !== want) return { ok: false, kind: "sha-mismatch" };
     }
-    const { rows, unknown, agg } = runFormula(t, c);
-    const value = agg === null || agg.value === null || agg.unreadable.length ? NaN : ratToNumber(agg.value);
-    return { ok: true, rows, unknown, ...(Number.isFinite(value) ? { value } : {}) };
+    const { rows, unknown, agg, badCells, divRows } = runFormula(t, c);
+    const bad = [
+      ...badCells.map((cell) => ({ row: +cell.slice(0, cell.indexOf(":")), column: cell.slice(cell.indexOf(":") + 1), kind: /** @type {const} */ ("unreadable") })),
+      ...divRows.map((row) => ({ row, kind: /** @type {const} */ ("divide-by-zero") })),
+    ];
+    const value = agg === null || agg.value === null || bad.length ? NaN : ratToNumber(agg.value);
+    return { ok: true, rows, unknown, bad, ...(Number.isFinite(value) ? { value } : {}) };
   } catch {
     return { ok: false, kind: "check-invalid" };
   }

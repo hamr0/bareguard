@@ -292,7 +292,8 @@ function literal(node, v) {
  * @returns {any} a Rat, or a mask number
  *
  * The value of a number or date node on one row: a fraction (a date is its day number), or a BLANK / BAD mask.
- * `env`: `number(col, row)`, `date(col, row)` (both fraction or mask), `day(iso)`, `agg(node)`.
+ * `env`: `number(col, row)`, `date(col, row)` (both fraction or mask), `day(iso)`, `agg(node)`, and `bad`: the list of what made a
+ * value BAD on this row (`number` / `date` / `agg` push their own; a divide by zero pushes the row number here).
  */
 function value(node, row, env) {
   if (node.col !== undefined) return env.dates.has(node.col) ? env.date(node.col, row) : env.number(node.col, row);
@@ -306,12 +307,15 @@ function value(node, row, env) {
   }
   const a = value(op === "daysBetween" ? node.from : node.args[0], row, env);
   const b = value(op === "daysBetween" ? node.to : node.args[1], row, env);
-  if (typeof a === "number" || typeof b === "number") return (typeof a === "number" ? a : 0) | (typeof b === "number" ? b : 0);
+  // a zero divisor is a divide by zero whatever the other side is (a blank numerator does not excuse it)
+  const byZero = op === "divide" && typeof b !== "number" && b.n === 0n;
+  if (byZero) env.bad.push(row.rowNumber);
+  if (typeof a === "number" || typeof b === "number" || byZero) return (typeof a === "number" ? a : 0) | (typeof b === "number" ? b : 0) | (byZero ? BAD : 0);
   if (op === "daysBetween") return subRat(b, a);
   if (op === "plus") return addRat(a, b);
   if (op === "minus") return subRat(a, b);
   if (op === "times") return mulRat(a, b);
-  return b.n === 0n ? BAD : divRat(a, b);
+  return divRat(a, b);
 }
 
 /**
@@ -325,11 +329,13 @@ export function evalFormula(node, row, env) {
     const decides = op === "or";
     let unknown = 0;
     let decided = false;
+    const mark = env.bad.length;
     for (const a of node.args) {
       const r = evalFormula(a, row, env);
       if (r === decides) decided = true;
       else if (typeof r === "number") unknown |= r;
     }
+    if (decided || unknown === 0) env.bad.length = mark; // a decided branch: what was bad inside it decides nothing
     return decided ? decides : unknown || !decides;
   }
   if (op === "not") {

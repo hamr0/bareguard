@@ -93,7 +93,7 @@ test("the comma decimal style applies to formula cells", () => {
   const t = mk(["A"], [["1.250,50"], ["99,90"]]);
   const x = { decimals: [{ column: "A", decimal: "," }] };
   assert.deepEqual(rowsOf(gt("A", 1000), x, t), [2]);
-  assert.deepEqual(formulaRows(F(undefined, { ...x, aggregate: { fn: "sum", column: "A" } }), { t }), { ok: true, rows: [2, 3], unknown: [], value: 1350.4 });
+  assert.deepEqual(formulaRows(F(undefined, { ...x, aggregate: { fn: "sum", column: "A" } }), { t }), { ok: true, rows: [2, 3], unknown: [], bad: [], value: 1350.4 });
   assert.deepEqual(formulaRows(F(gt("A", 1000)), { t }).unknown, [2, 3], "without the style the cells are unreadable");
 });
 
@@ -245,9 +245,9 @@ test("{ agg } leaf: whole table or range, computed exactly; empty sum and count 
   const blanks = mk(["A", "Z"], [["1", ""], ["2", ""]]);
   const vs = (fn) => formulaRows(F(cmp("gt", col("A"), { agg: fn, column: "Z" })), { t: blanks });
   assert.deepEqual(vs("sum").rows, [2, 3], "sum of no values is 0");
-  for (const fn of ["average", "min", "max"]) assert.deepEqual(vs(fn), { ok: true, rows: [], unknown: [2, 3] }, fn);
+  for (const fn of ["average", "min", "max"]) assert.deepEqual(vs(fn), { ok: true, rows: [], unknown: [2, 3], bad: [] }, fn);
   const bad = mk(["A", "Z"], [["1", "x"], ["2", "3"]]);
-  assert.deepEqual(formulaRows(F(cmp("gt", col("A"), { agg: "sum", column: "Z" })), { t: bad }), { ok: true, rows: [], unknown: [2, 3] });
+  assert.deepEqual(formulaRows(F(cmp("gt", col("A"), { agg: "sum", column: "Z" })), { t: bad }), { ok: true, rows: [], unknown: [2, 3], bad: [{ row: 2, column: "Z", kind: "unreadable" }] });
 });
 
 // --- three-valued ------------------------------------------------------------------------------------
@@ -294,8 +294,7 @@ test("formulaAll: unknown is red; allowEmpty excuses ONLY rows unknown because o
     const r = await run(A(where, allowEmpty ? { allowEmpty: true } : {}), U);
     if (r.verdict === "green") return [];
     assert.equal(r.verdict, "red", JSON.stringify(r.fault));
-    assert.deepEqual(kinds(r), ["formula-failed"]);
-    return r.gaps[0].items.map(Number);
+    return r.gaps.find((g) => g.kind === "formula-failed").items.map(Number);
   };
   assert.deepEqual(await failed(aTrue, false), [3, 4, 5, 6, 7]);
   assert.deepEqual(await failed(aTrue, true), [4, 5, 6, 7], "the blank row 3 is excused; unreadable rows are not");
@@ -351,10 +350,20 @@ test("exact ties: a sum of tenths equals its literal and a product equals the ce
 
 test("a number cell of more than 400 digits is unreadable", () => {
   const t = mk(["A"], [[`0.${"0".repeat(398)}1`], [`0.${"0".repeat(400)}1`]]);
-  assert.deepEqual(formulaRows(F(gt("A", 0)), { t }), { ok: true, rows: [2], unknown: [3] });
+  assert.deepEqual(formulaRows(F(gt("A", 0)), { t }), { ok: true, rows: [2], unknown: [3], bad: [{ row: 3, column: "A", kind: "unreadable" }] });
 });
 
 // --- formulaRows vs the check --------------------------------------------------------------------------
+
+/** formulaRows' `bad` items are exactly the check's `unreadable-cell` and `div-zero` gap items (a gap shows 20 and counts the rest). */
+const sameBad = (got, r, label) => {
+  for (const [kind, gapKind, item] of [["unreadable", "unreadable-cell", (b) => `${b.row}:${b.column}`], ["divide-by-zero", "div-zero", (b) => String(b.row)]]) {
+    const want = got.bad.filter((b) => b.kind === kind).map(item);
+    const gap = r.gaps.find((g) => g.kind === gapKind);
+    assert.deepEqual(gap?.items ?? [], want.slice(0, 20), `${kind} ${label}`);
+    assert.equal(gap?.itemsTotal, want.length > 20 ? want.length : undefined, `${kind} ${label}`);
+  }
+};
 
 test("formulaRows and checkStep give the same rows, unknown and value on random trees and tables", async () => {
   let seed = 93;
@@ -381,6 +390,7 @@ test("formulaRows and checkStep give the same rows, unknown and value on random 
   };
   let compared = 0;
   let valued = 0;
+  let reddened = 0;
   for (let i = 0; i < 200; i++) {
     const t = mk(["A", "B"], Array.from({ length: 1 + rnd(6) }, () => [cells[rnd(cells.length)], cells[rnd(cells.length)]]));
     const fn = ["count", "sum", "average", "min", "max", null, null][rnd(7)];
@@ -392,22 +402,27 @@ test("formulaRows and checkStep give the same rows, unknown and value on random 
     const claim = fn ? { value: got.value ?? 12345 } : { rows: got.rows };
     const r = await checkStep(rubric, "cp", { answer: claim }, { tables: { t } });
     assert.deepEqual(r.full.matches, [{ check: "f", rows: got.rows, unknown: got.unknown }]);
-    if (!fn || got.value !== undefined) assert.equal(r.verdict, "green", `${JSON.stringify(check)} ${JSON.stringify(r.gaps)}`);
+    sameBad(got, r, JSON.stringify([check, t]));
+    if (got.bad.length === 0 && (!fn || got.value !== undefined)) assert.equal(r.verdict, "green", `${JSON.stringify(check)} ${JSON.stringify(r.gaps)}`);
     else assert.equal(r.verdict, "red");
+    if (got.bad.length) {
+      reddened++;
+      assert.equal("value" in got, false);
+    }
     if (fn && got.value !== undefined) {
       valued++;
       assert.equal(r.full.expected[0].value, got.value);
     }
     compared++;
   }
-  assert.ok(compared > 150 && valued > 40, `${compared} ${valued}`);
+  assert.ok(compared > 150 && valued > 20 && reddened > 30, `${compared} ${valued} ${reddened}`);
 });
 
 test("formulaRows: table-invalid, sha-mismatch (only with inputs), check-invalid; never throws; does not mutate", () => {
   const c = F(gt("A", 10));
   const inputs = [{ name: "t", sha256: tableSha(T) }];
   const before = JSON.stringify([c, T]);
-  assert.deepEqual(formulaRows(c, { t: T }, inputs), { ok: true, rows: [3, 4], unknown: [] });
+  assert.deepEqual(formulaRows(c, { t: T }, inputs), { ok: true, rows: [3, 4], unknown: [], bad: [] });
   assert.equal(JSON.stringify([c, T]), before);
   const other = mk(["A"], [["11"]]);
   assert.deepEqual(formulaRows(c, { t: other }, inputs), { ok: false, kind: "sha-mismatch" });
@@ -720,4 +735,107 @@ test("the snapshot limit still refuses cycles, 10,000-deep objects, and everythi
   assert.throws(() => make(old(deep(11)), t), /where must be a list/);
   assert.throws(() => make(old(deep(12)), t), /nested too deeply/);
   assert.throws(() => rubricSha(spec([old(deep(12))], t)), /nested too deeply/);
+});
+
+// --- BAD and deciding is red; BLANK is quiet (formula and formulaAll) ----------------------------------
+
+// row 2 reads fine; row 3 blank; row 4 unreadable; row 5 reads fine but Z is 0
+const Q = mk(["A", "Z", "B"], [["9", "1", "1"], ["", "1", "2"], ["abc", "1", "4"], ["7", "0", "8"]]);
+const badA = { row: 4, column: "A", kind: "unreadable" };
+const CLAIMS = [
+  [undefined, { rows: [2, 5] }],
+  [{ fn: "count" }, { value: 2 }],
+  [{ fn: "sum", column: "B" }, { value: 9 }],
+  [{ fn: "average", column: "B" }, { value: 4.5 }],
+  [{ fn: "min", column: "B" }, { value: 1 }],
+  [{ fn: "max", column: "B" }, { value: 8 }],
+];
+
+test("formula: an unreadable cell that decides is red unreadable-cell in every claim kind, though the claim itself is right", async () => {
+  for (const [aggregate, claim] of CLAIMS) {
+    const check = F(gt("A", 5), aggregate ? { aggregate } : {});
+    const r = await run(check, Q, claim);
+    assert.deepEqual(kinds(r), ["unreadable-cell"], JSON.stringify([aggregate, r.gaps]));
+    assert.deepEqual(r.gaps[0].items, ["4:A"]);
+    assert.deepEqual(r.full.matches[0].unknown, [3, 4], "the marks stay");
+    const got = formulaRows(check, { t: Q });
+    assert.deepEqual(got, { ok: true, rows: [2, 5], unknown: [3, 4], bad: [badA] });
+  }
+});
+
+test("formula: a divide by zero that decides is red div-zero with the row, in every claim kind", async () => {
+  const where = cmp("gt", math("divide", col("B"), col("Z")), num(0));
+  for (const [aggregate, claim] of [[undefined, { rows: [2, 3, 4] }], [{ fn: "count" }, { value: 3 }], [{ fn: "sum", column: "B" }, { value: 7 }], [{ fn: "average", column: "B" }, { value: 2.33 }], [{ fn: "min", column: "B" }, { value: 1 }], [{ fn: "max", column: "B" }, { value: 4 }]]) {
+    const check = F(where, aggregate ? { aggregate } : {});
+    const r = await run(check, Q, claim);
+    assert.deepEqual(kinds(r), ["div-zero"], JSON.stringify([aggregate, r.gaps]));
+    assert.deepEqual(r.gaps[0].items, ["5"]);
+    assert.deepEqual(formulaRows(check, { t: Q }).bad, [{ row: 5, kind: "divide-by-zero" }]);
+    assert.equal("value" in formulaRows(check, { t: Q }), false);
+  }
+  // a blank numerator does not excuse the zero divisor
+  const blank = mk(["A", "Z"], [["", "0"]]);
+  assert.deepEqual(kinds(await run(F(cmp("gt", math("divide", col("A"), col("Z")), num(0))), blank, { rows: [] })), ["div-zero"]);
+});
+
+test("formula: a bad value that decides nothing is green; a blank is quiet; unknown beside unknown is red", async () => {
+  const zero = cmp("gt", math("divide", col("B"), col("Z")), num(0));
+  const isBad = gt("A", 5);
+  const yes = gt("B", 0);
+  const no = gt("B", 99);
+  for (const where of [or(isBad, yes), and(isBad, no), or(yes, zero), and(no, zero), not(and(no, isBad)), and(no, or(isBad, zero))]) {
+    const got = formulaRows(F(where), { t: Q });
+    assert.deepEqual(got.bad, [], JSON.stringify(where));
+    assert.equal((await run(F(where), Q, { rows: got.rows })).verdict, "green", JSON.stringify(where));
+  }
+  // only blanks: quiet
+  const blanks = mk(["A"], [["9"], [""]]);
+  assert.equal((await run(F(gt("A", 5)), blanks, { rows: [2] })).verdict, "green");
+  assert.equal((await run(F(gt("A", 5), { aggregate: { fn: "sum", column: "A" } }), blanks, { value: 9 })).verdict, "green");
+  // the bad side of an undecided and / or is red
+  assert.deepEqual(formulaRows(F(or(isBad, no)), { t: Q }).bad, [badA]);
+  assert.deepEqual(formulaRows(F(and(isBad, yes)), { t: Q }).bad, [badA]);
+  assert.deepEqual(formulaRows(F(or(and(isBad, no), gt("A", 100))), { t: Q }).bad, [badA], "the second, undecided read of the same cell");
+  assert.deepEqual(formulaRows(F(or(and(isBad, no), gt("B", 99))), { t: Q }).bad, []);
+});
+
+test("an unreadable cell inside an { agg } leaf is red when it decides a row, listing the cell itself once", async () => {
+  const t = mk(["A", "B"], [["1", "2"], ["2", "oops"], ["3", "4"]]);
+  const leaf = cmp("lt", col("A"), { agg: "max", column: "B" });
+  const bad = [{ row: 3, column: "B", kind: "unreadable" }];
+  assert.deepEqual(formulaRows(F(leaf), { t }), { ok: true, rows: [], unknown: [2, 3, 4], bad });
+  const r = await run(F(leaf), t, { rows: [] });
+  assert.deepEqual([kinds(r), r.gaps[0].items], [["unreadable-cell"], ["3:B"]]);
+  assert.equal((await run(F(or(gt("A", 0), leaf)), t, { rows: [2, 3, 4] })).verdict, "green", "another side decides");
+  const all = await run(A(leaf), t);
+  assert.deepEqual(kinds(all), ["unreadable-cell", "formula-failed"]);
+});
+
+test("formulaAll uses unreadable-cell and div-zero beside formula-failed, which still lists every failing row", async () => {
+  const r = await run(A(cmp("gt", math("divide", col("A"), col("Z")), num(5))), Q);
+  assert.deepEqual(kinds(r), ["div-zero", "unreadable-cell", "formula-failed"]);
+  assert.deepEqual(r.gaps.map((g) => g.items), [["5"], ["4:A"], ["3", "4", "5"]]);
+  const allowed = await run(A(gt("A", 5), { allowEmpty: true }), Q);
+  assert.deepEqual(kinds(allowed), ["unreadable-cell", "formula-failed"]);
+  assert.deepEqual(kinds(await run(A(gt("A", 100), { allowEmpty: true }), mk(["A"], [["1"], [""]]))), ["formula-failed"]);
+});
+
+test("formulaRows bad items equal the check's gap items on random formulaAll checks too, past the 20-item gap bound", async () => {
+  let seed = 7;
+  const rnd = (n) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return Math.floor((seed / 2147483648) * n);
+  };
+  const cells = ["", "0", "1", "2", "x", "5%"];
+  let long = 0;
+  for (let i = 0; i < 60; i++) {
+    const t = mk(["A", "B:c"], Array.from({ length: 1 + rnd(80) }, () => [cells[rnd(cells.length)], cells[rnd(cells.length)]]));
+    const where = (rnd(2) ? and : or)(cmp("gt", math("divide", col("A"), col("B:c")), num(1)), gt(rnd(2) ? "A" : "B:c", 1));
+    const check = A(where, rnd(2) ? { allowEmpty: true } : {});
+    const got = formulaRows(check, { t });
+    const r = await run(check, t);
+    sameBad(got, r, JSON.stringify([where, t]));
+    if (got.bad.length > 25) long++;
+  }
+  assert.ok(long > 5, `${long}`);
 });
