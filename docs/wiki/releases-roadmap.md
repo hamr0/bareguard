@@ -255,9 +255,9 @@ done — locking before the bench run is the one scenario that risks an early 2.
 ### The 1.0 SemVer surface
 
 **What the 1.0 promise covers when cut** (bareguard-prd.md:1122-1157): exports (`Gate`,
-`redact`, `Budget` errors, `defaultAuditPath`, `globToRegex`/`matchAny`, `classifyCommand`,
+`redact`, `Budget` errors, `defaultAuditPath`, `globToRegex`/`matchAny`, `hostMatcher`, `classifyCommand`,
 `DESTRUCTIVE_PATTERNS`/`SUPER_DESTRUCTIVE_PATTERNS`) and the `"./primitives.json"` exports
-subpath (v0.16 — the PATH is promised, not the shape of each manifest entry; §10.3), config
+subpath (v0.16 — the PATH is promised, not the shape of each manifest entry; §10.3; the full export list is `src/index.js`), config
 keys (incl. `flags`, `bash.classify`/`bash.extraDestructive`/`bash.extraSuperDestructive`/
 `bash.reclassify`/`bash.platform`, and `budget.failClosedOnUnpriced` (v0.9)), the
 `Result.pricing` field (v0.9), **rule strings** (adopters and the seam contract test match on
