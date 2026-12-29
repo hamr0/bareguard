@@ -229,9 +229,11 @@ const gcd = (a, b) => {
   while (y) [x, y] = [y, x % y];
   return x;
 };
-/** A reduced fraction; `d` must be > 0. @param {bigint} n @param {bigint} [d] @returns {Rat} */
+// Fractions are reduced only once a denominator passes this: a gcd on every cell was the main cost, and compares cross-multiply anyway.
+const REDUCE_OVER = 1n << 64n;
+/** A fraction; `d` must be > 0. @param {bigint} n @param {bigint} [d] @returns {Rat} */
 function rat(n, d = 1n) {
-  if (d !== 1n) {
+  if (d > REDUCE_OVER) {
     const g = gcd(n, d);
     if (g > 1n) { n /= g; d /= g; }
   }
@@ -278,6 +280,14 @@ export function ratToNumber({ n, d }) {
 
 // --- evaluation (a tree checkFormula accepted) --------------------------------------------------
 
+const HUNDREDTH = Object.freeze({ n: 1n, d: 100n });
+const literals = new WeakMap(); // literal node -> its fraction (a signed node never changes; converting it per row is waste)
+function literal(node, v) {
+  let r = literals.get(node);
+  if (r === undefined) literals.set(node, (r = ratOfNumber(v)));
+  return r;
+}
+
 /**
  * @returns {any} a Rat, or a mask number
  *
@@ -286,13 +296,13 @@ export function ratToNumber({ n, d }) {
  */
 function value(node, row, env) {
   if (node.col !== undefined) return env.dates.has(node.col) ? env.date(node.col, row) : env.number(node.col, row);
-  if (node.num !== undefined) return ratOfNumber(node.num);
+  if (node.num !== undefined) return literal(node, node.num);
   if (node.date !== undefined) return env.day(node.date);
   if (node.agg !== undefined) return env.agg(node);
   const op = node.op;
   if (op === "percentOf") {
     const of = value(node.of, row, env);
-    return typeof of === "number" ? of : mulRat(mulRat(ratOfNumber(node.pct.percent), of), { n: 1n, d: 100n });
+    return typeof of === "number" ? of : mulRat(mulRat(literal(node.pct, node.pct.percent), of), HUNDREDTH);
   }
   const a = value(op === "daysBetween" ? node.from : node.args[0], row, env);
   const b = value(op === "daysBetween" ? node.to : node.args[1], row, env);
@@ -334,8 +344,8 @@ export function evalFormula(node, row, env) {
   }
   const side = (n, other) => {
     if (n.percent === undefined) return value(n, row, env);
-    const p = ratOfNumber(n.percent);
-    return env.percentAs.get(other.col) === "fraction" ? mulRat(p, { n: 1n, d: 100n }) : p;
+    const p = literal(n, n.percent);
+    return env.percentAs.get(other.col) === "fraction" ? mulRat(p, HUNDREDTH) : p;
   };
   const a = side(node.left, node.right);
   const b = side(node.right, node.left);
