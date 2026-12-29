@@ -6,6 +6,7 @@ import { describeRule } from "../src/primitives/rubric.js";
 import { decideQuote, parseClaimValue } from "../src/primitives/rubric-locate.js";
 import { MONTH_LANGS, monthTable } from "../src/primitives/rubric-months.js";
 import { readCellDate } from "../src/primitives/rubric-cells.js";
+import { countStringWork } from "./_helpers.js";
 
 // Page forms (docs/product/rubric-prd.md §5.2 "Page forms", RULED #68): date `lang`/`months`, `decimal: ","`, a currency symbol glued after
 // the digits. Real strings are the short snippets of bareloop's saved pages (fosdem, ccc, steam, cdiscount, kaufland, ikea, lidl, amazon).
@@ -504,21 +505,13 @@ test("glued-after symbol: a digit run with no symbol after it is skipped whole, 
 });
 
 test("glued-after symbol: a long digit run with no symbol is linear (4000 chars AT/OVER the quote cap, distinct inputs)", () => {
-  const best = (q, d) => {
-    let m = Infinity;
-    for (let i = 0; i < 7; i++) {
-      const t0 = process.hrtime.bigint();
-      decideQuote(q, [d], true);
-      m = Math.min(m, Number(process.hrtime.bigint() - t0) / 1e6);
-    }
-    return m;
-  };
+  // counted string reads, not time: a restart inside the run re-reads it once per digit, on any machine
   for (const d of [{ valueKind: "money", currency: "€" }, { valueKind: "money", currency: "€", decimal: "," }]) {
     for (const n of [3999, 4000, 4001]) {
       const digits = Array.from({ length: n }, (_, i) => (i * 7 + n) % 10).join("").slice(0, n - 1);
-      const run = best(`${digits}x`, d); // one long run, no symbol after it
-      const ctrl = best(`${digits.slice(0, -1)}9€`, d); // same length, the symbol glued: one token, linear in the old code too
-      assert.ok(run < ctrl * 20 + 8, `${n} ${JSON.stringify(d)}: run ${run} ms vs control ${ctrl} ms`);
+      const quote = `${digits}x`; // one long run, no symbol after it
+      const { units } = countStringWork(() => { decideQuote(quote, [d], true); });
+      assert.ok(units < 3 * n, `${n} ${JSON.stringify(d)}: ${units} units read`);
     }
   }
 });
