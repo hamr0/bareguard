@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Gate, createRubric, checkStep, renderGaps, rubricVocabulary, rubricSha } from "../src/index.js";
-import { makeTmpDir, cleanup, uniquePaths, measurePair, openAreas } from "./_helpers.js";
+import { makeTmpDir, cleanup, uniquePaths, measurePair, openAreas, countStringWork } from "./_helpers.js";
+import { carriesOnEdges } from "../src/primitives/rubric-carry.js";
 
 // carriesAny (RULED #69): an any-of phrase rule on word edges. Cases from fwdloop's POC F98.
 
@@ -218,45 +219,30 @@ test("rubricVocabulary lists carriesAny; the description is generated", () => {
   assert.equal(rubricVocabulary.rules.mustCarry.fields.phrases.maxItems, undefined, "mustCarry is unchanged");
 });
 
-// --- performance: linear-ish, no regex built from signed input. Growth-ratio checks, generous margins. ---
+// --- cost of the matcher: counted string reads, not time, so a slow or a fast machine reads the same ------------------------------
 
-async function timeOf(fn) {
-  const t0 = process.hrtime.bigint();
-  await fn();
-  return Number(process.hrtime.bigint() - t0) / 1e6;
-}
-// min of a few runs: load spikes only add time
-async function best(fn, n = 3) {
-  let m = Infinity;
-  for (let i = 0; i < n; i++) m = Math.min(m, await timeOf(fn));
-  return m;
-}
-
-test("perf: a long whitespace run and near-miss floods grow about linearly (ratio check)", async () => {
-  const cases = [
-    (n) => ({ phrase: "a b", text: "a" + " ".repeat(n) + "c" }),
-    (n) => ({ phrase: "a a a a a b", text: "a ".repeat(n) + "c" }),
-    (n) => ({ phrase: "a b", text: "a".repeat(n) }),
-    (n) => ({ phrase: "hang", text: "hang".repeat(n) }),
-    (n) => ({ phrase: "a  b".replace("  ", " "), text: ("a" + " ".repeat(50)).repeat(Math.floor(n / 50)) + "c" }),
+test("the matcher reads the text a bounded number of times, however often a match starts over", () => {
+  const n = 100_000;
+  const cases = [ // [phrase, text as the matcher sees it: whitespace already collapsed]
+    ["a a a a a b", "a ".repeat(n / 2) + "c"],
+    ["a ".repeat(97) + "b", "a ".repeat(n / 2)],
+    ["a b", "a".repeat(n)],
+    ["hang", "hang".repeat(n / 4)],
+    ["a".repeat(200), "a".repeat(n)], // a full match at every position, each refused by its left edge
+    ["a".repeat(150) + " b", "a".repeat(n)],
+    ["near5 miss", "near1 ".repeat(n / 6)],
   ];
-  for (const [i, mkCase] of cases.entries()) {
-    const small = mkCase(100_000);
-    const big = mkCase(400_000);
-    const rb = mk([check([small.phrase])]);
-    const ts = await best(() => checkStep(rb, "a", { body: small.text }));
-    const tb = await best(() => checkStep(rb, "a", { body: big.text }));
-    // 4x the input; a quadratic path would be ~16x. Allow 10x plus a floor for timer noise.
-    assert.ok(tb < Math.max(ts * 10, 400), `case ${i}: ${ts.toFixed(1)}ms -> ${tb.toFixed(1)}ms`);
+  for (const [i, [phrase, text]] of cases.entries()) {
+    let found;
+    const { units } = countStringWork(() => { found = carriesOnEdges(text, phrase); });
+    assert.equal(found, false, `case ${i}`);
+    assert.ok(units < 8 * (text.length + phrase.length), `case ${i}: ${units} units read for ${text.length} of text`);
   }
 });
 
-test("perf: 50 phrases over a 1 MiB field stay well under a generous bound", async () => {
-  const phrases = Array.from({ length: 50 }, (_, i) => `near${i} miss`);
-  const text = "near1 ".repeat(170_000);
-  const rb = mk([check(phrases)]);
-  const t = await best(() => checkStep(rb, "a", { body: text }), 2);
-  assert.ok(t < 20_000, `${t.toFixed(0)}ms (about 2 s on a loaded dev machine: 50 linear scans of 1 MiB; the native-indexOf matcher before amendment 3 took ~0.1 s here)`);
+test("the matcher jumps over text that cannot start a match, without a step per character", () => {
+  const { calls } = countStringWork(() => assert.equal(carriesOnEdges("b".repeat(100_000), "zz"), false));
+  assert.ok(calls < 100, `${calls} calls`);
 });
 
 // --- gate: matched rides the result only -------------------------------------------------------
@@ -444,6 +430,7 @@ test("adversarial families are linear and none-found (never too-many)", async ()
     ["50 near-miss 98-word phrases over 200 KB 'a '", P(50, (i) => "a ".repeat(97) + "b" + i), "a ".repeat(100_000)],
     ["50 'a' x (148 + i) + ' b' over 200K 'a'", P(50, (i) => "a".repeat(148 + i) + " b"), "a".repeat(200_000)],
     ...[" ", " ", " "].map((w) => [`98-word near-miss over a + ${JSON.stringify(w)} x 200`, P(50, (i) => "a ".repeat(97) + "b" + i), wsUnit(w).repeat(Math.ceil(82_812 / 201)).slice(0, 82_812)]),
+    ["one 400K whitespace run", ["a b"], "a" + " ".repeat(400_000) + "c"],
     ["'a' / 'a x<i>' over 'éa ' to 600K", ["a", ...P(49, (i) => "a x" + i)], "éa ".repeat(200_000)],
   ];
   for (const [fi, [name, phrases, body]] of fams.entries()) for (const strict of fi === 0 ? [false, true] : [false]) { // strict repeats the forgiving pass when nothing is found
