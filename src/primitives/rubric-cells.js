@@ -10,7 +10,8 @@
 // createRubric, the runtime, and `rubricVocabulary`), and the evaluators. Pure; never throws.
 
 import { createHash } from "node:crypto";
-import { EN_MONTHS_3, MONTH_LANGS, isRealDay } from "./rubric-months.js";
+import { EN_MONTHS_3, MONTH_LANGS, RE_ISO, isRealDay } from "./rubric-months.js";
+import { isNonArrayObject } from "./plain-object.js";
 import { parseGrammar, decToString } from "./rubric-decimal.js";
 import { checkFormula, evalFormula, ratOfDec, ratOfInt, addRat, divRat, compareRat, ratToNumber, BLANK, BAD, PERCENT_AS } from "./rubric-formula.js";
 
@@ -107,7 +108,6 @@ function realDay(y, m, d) {
   if (!isRealDay(y, m, d)) return null;
   return civilDay(y, m, d);
 }
-const RE_ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
 const RE_SLASH = /^(\d{2})\/(\d{2})\/(\d{4})$/;
 const RE_DMY = /^(\d{1,2}) ([A-Za-z]{3}) (\d{4})$/;
 
@@ -291,7 +291,7 @@ export const CLAIM_KEYS_BY_OP = Object.freeze(Object.fromEntries(Object.entries(
  * @param {any} c a signed check copy
  */
 export function claimSchemaOf(c) {
-  if (!plain(c) || c.rule !== "cells" || signedProblem("cells", c) !== null) return null;
+  if (!isNonArrayObject(c) || c.rule !== "cells" || signedProblem("cells", c) !== null) return null;
   const spec = CLAIM_SPEC[c.op];
   if (spec === undefined) return null;
   const forms = spec.merge ? spec.forms : [spec.forms.find((f) => f.when === undefined || c[f.when] !== undefined) ?? spec.forms[0]];
@@ -458,7 +458,6 @@ export const CELLS_RULES = Object.freeze(Object.keys(OPS));
 
 // --- validating the SIGNED check (createRubric refuses; at runtime an Invalid = stopped check-invalid) ---
 
-const plain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 function onlyKeys(o, allowed, path) {
   for (const k of Object.keys(o)) if (!allowed.includes(k)) throw new Invalid(path ? `${path}.${k}` : k, "is not a recognised field");
 }
@@ -473,7 +472,7 @@ function isoDate(v, path) {
   if (typeof v !== "string" || readIso(v) === null) throw new Invalid(path, 'must be one real date string "YYYY-MM-DD"');
 }
 function cellAddr(v, path) {
-  if (!plain(v)) throw new Invalid(path, "must be { column, row }");
+  if (!isNonArrayObject(v)) throw new Invalid(path, "must be { column, row }");
   onlyKeys(v, ["column", "row"], path);
   nameStr(v.column, `${path}.column`);
   if (!isInt(v.row) || v.row < 2) throw new Invalid(`${path}.row`, "must be an integer >= 2");
@@ -491,7 +490,7 @@ function checkConds(v, path) {
   if (!Array.isArray(v) || v.length < 1 || v.length > MAX_CONDS) throw new Invalid(path, `must be a list of 1-${MAX_CONDS} conditions`);
   v.forEach((c, i) => {
     const p = `${path}[${i}]`;
-    if (!plain(c)) throw new Invalid(p, "must be an object");
+    if (!isNonArrayObject(c)) throw new Invalid(p, "must be an object");
     if (!CMP_ALL.includes(c.cmp)) throw new Invalid(`${p}.cmp`, `must be one of ${CMP_ALL.map((x) => JSON.stringify(x)).join(", ")}`);
     nameStr(c.column, `${p}.column`);
     const between = c.cmp === "between" || c.cmp === "dateBetween";
@@ -510,7 +509,7 @@ function checkDecimals(v, path) {
   if (!Array.isArray(v) || v.length < 1 || v.length > MAX_DECIMALS) throw new Invalid(path, `must be a list of 1-${MAX_DECIMALS} { column, decimal }`);
   v.forEach((e, i) => {
     const p = `${path}[${i}]`;
-    if (!plain(e)) throw new Invalid(p, "must be { column, decimal }");
+    if (!isNonArrayObject(e)) throw new Invalid(p, "must be { column, decimal }");
     onlyKeys(e, ["column", "decimal"], p);
     nameStr(e.column, `${p}.column`);
     if (!DECIMAL_STYLES.includes(e.decimal)) throw new Invalid(`${p}.decimal`, `must be one of ${DECIMAL_STYLES.map((f) => JSON.stringify(f)).join(", ")}`);
@@ -521,7 +520,7 @@ function checkPercentColumns(v, path) {
   if (!Array.isArray(v) || v.length < 1 || v.length > MAX_DECIMALS) throw new Invalid(path, `must be a list of 1-${MAX_DECIMALS} { column, as }`);
   v.forEach((e, i) => {
     const p = `${path}[${i}]`;
-    if (!plain(e)) throw new Invalid(p, "must be { column, as }");
+    if (!isNonArrayObject(e)) throw new Invalid(p, "must be { column, as }");
     onlyKeys(e, ["column", "as"], p);
     nameStr(e.column, `${p}.column`);
     if (!PERCENT_AS.includes(e.as)) throw new Invalid(`${p}.as`, `must be one of ${PERCENT_AS.map((f) => JSON.stringify(f)).join(", ")}`);
@@ -548,7 +547,7 @@ function checkBands(v, path) {
   if (!Array.isArray(v) || v.length < 1 || v.length > MAX_BANDS) throw new Invalid(path, `must be a list of 1-${MAX_BANDS} bands`);
   const iv = v.map((b, i) => {
     const p = `${path}[${i}]`;
-    if (!plain(b)) throw new Invalid(p, "must be an object");
+    if (!isNonArrayObject(b)) throw new Invalid(p, "must be an object");
     onlyKeys(b, ["name", "gt", "gte", "lt", "lte"], p);
     nameStr(b.name, `${p}.name`, MAX_NAME);
     for (const k of ["gt", "gte", "lt", "lte"]) if (b[k] !== undefined) finite(b[k], `${p}.${k}`);
@@ -568,7 +567,7 @@ function checkBands(v, path) {
   for (let i = 0; i < iv.length; i++) for (let j = i + 1; j < iv.length; j++) if (overlap(iv[i], iv[j])) throw new Invalid(path, `bands ${i} and ${j} overlap`);
 }
 function checkOperand(v, path, allowConst) {
-  if (allowConst && plain(v)) {
+  if (allowConst && isNonArrayObject(v)) {
     onlyKeys(v, ["const"], path);
     return finite(v.const, `${path}.const`);
   }
@@ -578,7 +577,7 @@ function checkDateFormats(v, path) {
   if (!Array.isArray(v) || v.length < 1 || v.length > MAX_DATE_FORMATS) throw new Invalid(path, `must be a list of 1-${MAX_DATE_FORMATS} { column, format }`);
   v.forEach((e, i) => {
     const p = `${path}[${i}]`;
-    if (!plain(e)) throw new Invalid(p, "must be { column, format }");
+    if (!isNonArrayObject(e)) throw new Invalid(p, "must be { column, format }");
     onlyKeys(e, ["column", "format"], p);
     nameStr(e.column, `${p}.column`);
     if (!DATE_FORMATS.includes(e.format)) throw new Invalid(`${p}.format`, `must be one of ${DATE_FORMATS.map((f) => JSON.stringify(f)).join(", ")}`);
@@ -591,7 +590,7 @@ function checkDateFormats(v, path) {
  * @param {"cells"|"table"|"diff"} rule @param {any} c
  */
 export function validateSigned(rule, c) {
-  if (!plain(c)) throw new Invalid("", "must be an object");
+  if (!isNonArrayObject(c)) throw new Invalid("", "must be an object");
   const ops = OPS[rule];
   if (typeof c.op !== "string" || !Object.hasOwn(ops, c.op)) throw new Invalid("op", `must be one of ${Object.keys(ops).map((o) => JSON.stringify(o)).join(", ")}`);
   const def = ops[c.op];
@@ -607,7 +606,7 @@ export function validateSigned(rule, c) {
   for (const k of ["column", "groupColumn", "result", "needle", "keyValue"]) if (c[k] !== undefined) nameStr(c[k], k);
   if (rule !== "diff" && c.keyColumn !== undefined) nameStr(c.keyColumn, "keyColumn");
   if (c.range !== undefined) {
-    if (!plain(c.range)) throw new Invalid("range", "must be { from, to }");
+    if (!isNonArrayObject(c.range)) throw new Invalid("range", "must be { from, to }");
     onlyKeys(c.range, ["from", "to"], "range");
     if (!isInt(c.range.from) || c.range.from < 2) throw new Invalid("range.from", "must be an integer >= 2");
     if (!isInt(c.range.to) || c.range.to < c.range.from) throw new Invalid("range.to", "must be an integer >= from");
@@ -715,7 +714,7 @@ export function signedProblem(rule, c) {
  */
 export function snapshotTable(raw, name) {
   try {
-    if (!plain(raw)) throw new Stop("table-invalid", `table ${clip(name)} is missing or not an object`);
+    if (!isNonArrayObject(raw)) throw new Stop("table-invalid", `table ${clip(name)} is missing or not an object`);
     const header = raw.header;
     const rows = raw.rows;
     if (!Array.isArray(header) || !Array.isArray(rows)) throw new Stop("table-invalid", `table ${clip(name)} needs header and rows arrays`);
@@ -737,7 +736,7 @@ export function snapshotTable(raw, name) {
     let last = 1;
     for (let r = 0; r < rl; r++) {
       const row = rows[r];
-      if (!plain(row)) throw new Stop("table-invalid", `table ${clip(name)}: row ${r} is not an object`);
+      if (!isNonArrayObject(row)) throw new Stop("table-invalid", `table ${clip(name)}: row ${r} is not an object`);
       const rn = row.rowNumber;
       const cs = row.cells;
       if (!isInt(rn) || rn < 2 || rn <= last) throw new Stop("table-invalid", `table ${clip(name)}: row ${r} rowNumber must be an integer >= 2, strictly increasing`);
@@ -884,13 +883,13 @@ function copyPairs(v, k) {
   const out = new Array(len);
   for (let j = 0; j < len; j++) {
     const e = v[j];
-    out[j] = plain(e) ? { group: prim(own(e, "group")), total: prim(own(e, "total")) } : { group: BADV, total: BADV };
+    out[j] = isNonArrayObject(e) ? { group: prim(own(e, "group")), total: prim(own(e, "total")) } : { group: BADV, total: BADV };
   }
   return out;
 }
 const ROW_KEY = /^[1-9][0-9]*$/;
 function copyRowMap(v, k) {
-  if (!plain(v)) throw new Bad("claim-malformed", k);
+  if (!isNonArrayObject(v)) throw new Bad("claim-malformed", k);
   const keys = Object.keys(v);
   if (keys.length > CLAIM_MAX) throw new Bad("claim-too-large", k);
   const out = new Map();
@@ -907,7 +906,7 @@ function readClaim(raw, keys, field) {
   if (raw.unreadable) throw new Bad("claim-unreadable", field);
   try {
     const v = raw.value;
-    if (!plain(v)) throw new Bad("claim-malformed", field);
+    if (!isNonArrayObject(v)) throw new Bad("claim-malformed", field);
     const out = Object.create(null);
     for (const k of keys) {
       const x = own(v, k);
@@ -1498,7 +1497,7 @@ function runPerRow(plan, env, ctx, t, rows) {
 function rowMath(ctx, t, plan, rows) {
   const ia = colIdx(t, plan.a);
   const ir = colIdx(t, plan.result);
-  const bConst = plain(plan.b);
+  const bConst = isNonArrayObject(plan.b);
   const ib = bConst ? -1 : colIdx(t, plan.b);
   const conds = compileConds(t, plan);
   const tol = plan.tolerance ?? MONEY_TOL;
@@ -1729,7 +1728,7 @@ export function formulaRowsOf(c, tables, inputs) {
     if (rule === null || c.rule !== rule || signedProblem(rule, c) !== null) return { ok: false, kind: "check-invalid" };
     let t;
     try {
-      t = snapshotTable(plain(tables) && Object.hasOwn(tables, c.table) ? tables[c.table] : undefined, c.table);
+      t = snapshotTable(isNonArrayObject(tables) && Object.hasOwn(tables, c.table) ? tables[c.table] : undefined, c.table);
     } catch {
       return { ok: false, kind: "table-invalid" };
     }
@@ -1767,7 +1766,7 @@ export function makeEnv(cache, getTables, readClaimField, signedSha) {
           }
           let raw;
           try {
-            raw = plain(tables) && Object.hasOwn(tables, name) ? tables[name] : undefined;
+            raw = isNonArrayObject(tables) && Object.hasOwn(tables, name) ? tables[name] : undefined;
           } catch {
             throw new Stop("table-invalid", `table ${clip(name)} is unreadable`);
           }

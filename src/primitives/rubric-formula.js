@@ -4,7 +4,8 @@
 
 import { plainDecimal, parseGrammar } from "./rubric-decimal.js";
 import { carriesOnEdges, collapseWs } from "./rubric-carry.js";
-import { isRealDay } from "./rubric-months.js";
+import { isIsoDay } from "./rubric-months.js";
+import { isNonArrayObject } from "./plain-object.js";
 
 export const MAX_NODES = 64;
 export const MAX_DEPTH = 8;
@@ -20,7 +21,6 @@ const LEAF_KEYS = Object.freeze({ col: ["col"], num: ["num"], percent: ["percent
 export const BLANK = 1;
 export const BAD = 2;
 
-const plain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const shown = (v) => (typeof v === "string" ? JSON.stringify(v.length > 60 ? `${v.slice(0, 60)}...` : v) : String(typeof v));
 
 // --- validation (createRubric) ------------------------------------------------------------------
@@ -51,13 +51,13 @@ export function checkFormula(where, aggregate, dates, percentCols, fail) {
   let nodes = 0;
 
   if (aggregate !== undefined) {
-    if (!plain(aggregate)) fail("aggregate", "must be { fn, column? }");
+    if (!isNonArrayObject(aggregate)) fail("aggregate", "must be { fn, column? }");
     for (const k of Object.keys(aggregate)) if (k !== "fn" && k !== "column") fail(`aggregate.${k}`, "is not a recognised field");
     checkAggParts(aggregate, "fn", "aggregate", fail, dates, use);
   }
 
   function enter(node, path, depth) {
-    if (!plain(node)) fail(path, "must be a formula node (an object)");
+    if (!isNonArrayObject(node)) fail(path, "must be a formula node (an object)");
     if (++nodes > MAX_NODES) fail(path, `the tree holds more than ${MAX_NODES} nodes`);
     if (depth > MAX_DEPTH) fail(path, `the tree is deeper than ${MAX_DEPTH}`);
   }
@@ -130,12 +130,12 @@ export function checkFormula(where, aggregate, dates, percentCols, fail) {
     }
     if (COMPARE_OPS.includes(op)) {
       keys(node, ["op", "left", "right"], path);
-      const side = plain(node.left) && node.left.percent !== undefined ? "left" : plain(node.right) && node.right.percent !== undefined ? "right" : null;
+      const side = isNonArrayObject(node.left) && node.left.percent !== undefined ? "left" : isNonArrayObject(node.right) && node.right.percent !== undefined ? "right" : null;
       if (side !== null) {
         const other = side === "left" ? "right" : "left";
         percentLeaf(node[side], `${path}.${side}`, depth + 1);
         const o = node[other];
-        if (!plain(o) || o.col === undefined || !percentCols.has(o.col)) fail(`${path}.${side}`, "a { percent } can be compared only with { col } of a column listed in percentColumns");
+        if (!isNonArrayObject(o) || o.col === undefined || !percentCols.has(o.col)) fail(`${path}.${side}`, "a { percent } can be compared only with { col } of a column listed in percentColumns");
         want(o, `${path}.${other}`, "number");
         use.percent.add(o.col);
         return "boolean";
@@ -185,12 +185,6 @@ export function checkFormula(where, aggregate, dates, percentCols, fail) {
   return use;
 }
 
-const RE_ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
-function isIsoDay(v) {
-  const m = typeof v === "string" ? RE_ISO.exec(v) : null;
-  return m !== null && isRealDay(+m[1], +m[2], +m[3]);
-}
-
 // --- walking a tree of unknown shape (checkTables, groundedLiterals) --------------------------------
 
 const CHILDREN = ["left", "right", "from", "to", "of", "pct", "arg"];
@@ -203,7 +197,7 @@ export function walkFormula(root, visit) {
   const go = (node, path, parent, depth) => {
     let children;
     try {
-      if (!plain(node) || depth > MAX_DEPTH || nodes >= MAX_NODES) return visit(null, path, parent);
+      if (!isNonArrayObject(node) || depth > MAX_DEPTH || nodes >= MAX_NODES) return visit(null, path, parent);
       nodes++;
       children = [];
       const args = node.args;

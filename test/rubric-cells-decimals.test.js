@@ -310,8 +310,10 @@ test("the worked decimals example runs green through checkStep and a wrong claim
 // (that is where rows gets keyColumn + valueKind number; band without asOf is the required-only form; band with asOf is the date form).
 // For each built check and each column it names, put "1.250,50" in that column and assert: createRubric accepts a `decimals` entry for
 // that column exactly when the run reports a cell unreadable as a number. Date columns (named in dateFormats) are skipped: read as a date.
-// A form createRubric refuses is skipped (e.g. two options that cannot be combined); the last form adds optional fields in order, keeping each that still builds; each op must still build at least one form.
-// The only per-op exceptions are `outputOf` (rows with keyColumn claims keys) and `DATE_OP_FILL` (ops that require dateFormats). Nothing here knows the OPS table of rubric-cells.js.
+// A form createRubric refuses is skipped (e.g. two options that cannot be combined). The last form adds optional fields in order,
+// keeping each that still builds. Each op must still build at least one form.
+// The only per-op exceptions are `outputOf` (rows with keyColumn claims keys) and `DATE_OP_FILL` (ops that require dateFormats).
+// DATE_OP_FILL drops `cell`, so this sweep never builds daysSince's single-`cell` path. Nothing here knows the OPS table of rubric-cells.js.
 const HEADER = ["Val", "Where", "Key", "Group", "A", "B", "Res", "Date"];
 const DATA = [["600", "10", "1", "g1", "6", "2", "8", "2026-10-01"], ["300", "20", "2", "g2", "3", "1", "4", "2026-10-20"], ["50", "30", "3", "g1", "5", "5", "10", "2026-10-31"]];
 const FILL = { // one value per field name; a field not here is left out when optional, and fails the test when required

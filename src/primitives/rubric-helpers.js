@@ -5,10 +5,10 @@
 
 import { rubricVocabulary, createRubric, snapshotSpec, checkRefusal, clip } from "./rubric.js";
 import { snapshotTable, canonTableSha, CELLS_RULES, COLUMN_FIELDS, SIGNED_LIMITS, claimSchemaOf } from "./rubric-cells.js";
+import { isNonArrayObject } from "./plain-object.js";
 import { walkFormula, AGG_FNS, COMPARE_OPS, MATH_OPS, PERCENT_AS, MAX_ARGS, PHRASE_MAX } from "./rubric-formula.js";
 
 const CLIP = 120;
-const isPlain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 // --- checkTables ----------------------------------------------------------------
 
@@ -16,7 +16,7 @@ const isPlain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 function tableState(tables, name) {
   let raw;
   try {
-    if (!isPlain(tables) || !Object.hasOwn(tables, name)) return "absent";
+    if (!isNonArrayObject(tables) || !Object.hasOwn(tables, name)) return "absent";
     raw = tables[name];
   } catch {
     return "unreadable";
@@ -39,14 +39,14 @@ function columnRefs(c) {
     if (at === "self") {
       if (typeof v === "string") out.push({ field: k, column: v }); // `b` may be { const }: not a column
     } else if (at === "self.column") {
-      if (isPlain(v) && typeof v.column === "string") out.push({ field: `${k}.column`, column: v.column });
-    } else if (k === "where" && isPlain(v)) { // a formula tree (RULED #93)
+      if (isNonArrayObject(v) && typeof v.column === "string") out.push({ field: `${k}.column`, column: v.column });
+    } else if (k === "where" && isNonArrayObject(v)) { // a formula tree (RULED #93)
       walkFormula(v, (node, path) => {
         for (const f of ["col", "column"]) if (node !== null && typeof node[f] === "string") out.push({ field: `${path}.${f}`, column: node[f] });
       });
     } else if (at === "each.column" && Array.isArray(v)) {
       v.forEach((e, i) => {
-        if (isPlain(e) && typeof e.column === "string") out.push({ field: `${k}[${i}].column`, column: e.column });
+        if (isNonArrayObject(e) && typeof e.column === "string") out.push({ field: `${k}[${i}].column`, column: e.column });
       });
     }
     // `columns` ("each", diff onlyColumnsChanged) names no header the engine reads: it is not checked
@@ -100,20 +100,20 @@ function buildProblems(spec, tables) {
 
   // signed inputs: name -> sha256 (a malformed inputs list is a createRubric refusal, reported in `whole`; read what is readable)
   const signed = new Map();
-  if (isPlain(s) && Array.isArray(s.inputs)) for (const i of s.inputs) if (isPlain(i) && typeof i.name === "string" && typeof i.sha256 === "string" && !signed.has(i.name)) signed.set(i.name, i.sha256);
+  if (isNonArrayObject(s) && Array.isArray(s.inputs)) for (const i of s.inputs) if (isNonArrayObject(i) && typeof i.name === "string" && typeof i.sha256 === "string" && !signed.has(i.name)) signed.set(i.name, i.sha256);
   const inputNames = new Set(signed.keys());
 
   // pass 1: every check, in order, with its own createRubric refusal when it is a cells-family check
-  const cps = isPlain(s) && isPlain(s.checkpoints) ? Object.keys(s.checkpoints) : [];
+  const cps = isNonArrayObject(s) && isNonArrayObject(s.checkpoints) ? Object.keys(s.checkpoints) : [];
   /** @type {any[]} */
   const entries = [];
   cps.forEach((cpId, ci) => {
     const cp = s.checkpoints[cpId];
-    if (!isPlain(cp) || !Array.isArray(cp.checks)) return;
+    if (!isNonArrayObject(cp) || !Array.isArray(cp.checks)) return;
     cp.checks.forEach((c, n) => {
       /** @type {{ci: number, cpId: string, n: number, c: any, id: string|undefined, refused: {path: string, message: string}|null, cells: boolean}} */
-      const e = { ci, cpId, n, c, id: isPlain(c) && typeof c.id === "string" ? clip(c.id, CLIP) : undefined, refused: null, cells: false };
-      if (isPlain(c) && typeof c.rule === "string" && CELLS_RULES.includes(c.rule)) {
+      const e = { ci, cpId, n, c, id: isNonArrayObject(c) && typeof c.id === "string" ? clip(c.id, CLIP) : undefined, refused: null, cells: false };
+      if (isNonArrayObject(c) && typeof c.rule === "string" && CELLS_RULES.includes(c.rule)) {
         e.cells = true;
         e.refused = checkRefusal(c, `spec.checkpoints.${cpId}.checks[${n}]`, inputNames);
       }
@@ -463,7 +463,7 @@ function stringArray(v, what) {
 export function checkSchema(args) {
   let rules, columns, tables, formula;
   try {
-    if (!isPlain(args)) throw new TypeError("checkSchema: args must be an object");
+    if (!isNonArrayObject(args)) throw new TypeError("checkSchema: args must be an object");
     rules = args.rules;
     columns = args.columns;
     tables = args.tables;

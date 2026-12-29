@@ -7,7 +7,7 @@
 
 import { normalizeForQuote, clip } from "./rubric.js";
 import { parseGrammar, decToString, plainDecimal } from "./rubric-decimal.js";
-import { isRealDay, MONTH_LANGS } from "./rubric-months.js";
+import { isIsoDay, MONTH_LANGS } from "./rubric-months.js";
 import { datesWritten } from "./rubric-locate.js";
 import { walkFormula } from "./rubric-formula.js";
 import { collapseWs, carriesOnEdges } from "./rubric-carry.js";
@@ -205,7 +205,6 @@ function scan(text) {
 
 const KINDS = ["number", "date", "time"];
 const UNREADABLE = Symbol("unreadable");
-const RE_ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
 const RE_HM = /^(\d{2}):(\d{2})$/;
 
 /** What a missing entry shows of a value: a number as given, a string clipped, a boolean, else a type name. */
@@ -228,10 +227,7 @@ function canonOf(kind, v) {
     if (neg && !(dec.int === "0" && dec.frac === "")) dec.neg = true;
     return decToString(dec);
   }
-  if (kind === "date") {
-    const m = typeof v === "string" ? RE_ISO.exec(v) : null;
-    return m !== null && isRealDay(+m[1], +m[2], +m[3]) ? v : null;
-  }
+  if (kind === "date") return isIsoDay(v) ? v : null;
   const m = typeof v === "string" ? RE_HM.exec(v) : null; // time
   return m !== null && +m[1] <= 23 && +m[2] <= 59 ? +m[1] * 60 + +m[2] : null;
 }
