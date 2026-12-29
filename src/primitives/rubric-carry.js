@@ -1,6 +1,7 @@
 // The `carriesAny` matcher (RULED #69), a LEAF module (it imports nothing): single-spaced phrases found on word edges in
-// whitespace-collapsed text. Moved out of rubric.js unchanged so the `cells` formula op `containsPhrase` and `groundedLiterals`
-// (RULED #93) use the SAME matcher without an import cycle.
+// whitespace-collapsed text. One matcher for `carriesAny` / `carriesNone`, the formula op `containsPhrase`, `groundedLiterals` and
+// the `cited` presence decide with `edges`, without an import cycle. Which FORM it is fed is the caller's: the first three lower
+// and NFC (`foldCarry`; `groundedLiterals` only for a `phrase` literal), `cited` and grounded `equals` text do not NFC.
 
 const CARRY_WORD_CP = /^[\p{L}\p{M}\p{Nd}]$/u; // ONE code point at a time: a fixed class, never built from input
 const isAsciiWord = (c) => (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57); // the ASCII members of [\p{L}\p{M}\p{Nd}]
@@ -31,6 +32,18 @@ function wordEndsAt(t, e) {
  */
 export const collapseWs = (s) => s.replace(/ \s+|[^\S ]\s*/g, " "); // a lone space is already collapsed: only a run that is not exactly " " is a match, so ordinary prose pays for no replacement
 
+// NFC, so text that looks identical matches. String#normalize is quadratic on a long out-of-order run of combining marks, so a
+// base character with more than 30 of them (Unicode's Stream-Safe number) is left exactly as written. One linear regex pass cuts
+// the text at those runs; the rest is normalized apart.
+const LONG_RUN = /(\P{M}?\p{M}{31,})/u;
+/** NFC, except that a base character followed by more than 30 combining marks stays as written. */
+export function nfcBounded(s) {
+  if (s.length <= 30 || !LONG_RUN.test(s)) return s.normalize("NFC");
+  return s.split(LONG_RUN).map((part, i) => (i % 2 ? part : part.normalize("NFC"))).join("");
+}
+/** The case-insensitive form of a text OR a phrase: lowered, then `nfcBounded`, then whitespace collapsed. */
+export const foldCarry = (s) => collapseWs(nfcBounded(s.toLowerCase()));
+
 /** KMP failure table of `p`: fail[k] = the length of the longest proper prefix of p[0..k] that is also its suffix. O(p.length). */
 function carryFailure(p) {
   const fail = new Int32Array(p.length);
@@ -43,7 +56,7 @@ function carryFailure(p) {
 }
 
 /**
- * Is the single-spaced `phrase` in the whitespace-collapsed `t` on word edges? `t` and `phrase` are in the SAME case. No RegExp
+ * Is the single-spaced `phrase` in the whitespace-collapsed `t` on word edges? `t` and `phrase` are in the SAME case and form. No RegExp
  * from signed input, and `t` is never re-read: KMP reads each text unit once (the pointer `k` rises by at most 1 per unit, and every
  * fall-back by `fail` lowers it, so at most 2n steps in all; while `k` is 0 a native one-unit `indexOf` skips ahead, forward only), then each full match costs one O(1) edge check (`wordEndsAt` before it,
  * `isCarryWordAt` after it, one code point each) and the scan continues from `fail[m - 1]`, so overlapping matches are all seen

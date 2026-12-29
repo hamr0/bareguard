@@ -3,7 +3,7 @@
 // Not a language: no parser, no text, no user code, no regex built from input. LEAF module (imports only leaves).
 
 import { plainDecimal, parseGrammar } from "./rubric-decimal.js";
-import { carriesOnEdges, collapseWs } from "./rubric-carry.js";
+import { carriesOnEdges, foldCarry } from "./rubric-carry.js";
 import { isIsoDay } from "./rubric-months.js";
 import { isNonArrayObject } from "./plain-object.js";
 
@@ -288,10 +288,10 @@ export function ratToNumber({ n, d }) {
 // --- evaluation (a tree checkFormula accepted) --------------------------------------------------
 
 const HUNDREDTH = Object.freeze({ n: 1n, d: 100n });
-const literals = new WeakMap(); // literal node -> its fraction (a signed node never changes; converting it per row is waste)
-function literal(node, v) {
+const literals = new WeakMap(); // literal node -> its converted form (a signed node never changes; converting it per row is waste)
+function literal(node, v, convert = ratOfNumber) {
   let r = literals.get(node);
-  if (r === undefined) literals.set(node, (r = ratOfNumber(v)));
+  if (r === undefined) literals.set(node, (r = convert(v)));
   return r;
 }
 
@@ -353,7 +353,7 @@ export function evalFormula(node, row, env) {
   if (op === "equals" || op === "containsPhrase") {
     const s = env.text(node.col, row);
     if (s.trim() === "") return BLANK;
-    return op === "equals" ? s === node.text : carriesOnEdges(collapseWs(s.toLowerCase()), node.phrase.toLowerCase());
+    return op === "equals" ? s === node.text : carriesOnEdges(foldCarry(s), literal(node, node.phrase, foldCarry));
   }
   const side = (n, other) => {
     if (n.percent === undefined) return value(n, row, env);

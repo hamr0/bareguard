@@ -20,7 +20,7 @@ import path from "node:path";
 import { resolveWithSymlinks, findSymlinkComponent, within, norm } from "./fs.js";
 import { isNonArrayObject } from "./plain-object.js";
 import { MAX_DEPTH as FORMULA_MAX_DEPTH } from "./rubric-formula.js";
-import { collapseWs, carriesOnEdges, carriesOnEdgesAt } from "./rubric-carry.js";
+import { collapseWs, carriesOnEdges, carriesOnEdgesAt, foldCarry, nfcBounded } from "./rubric-carry.js";
 import { evaluate, makeEnv, formulaRowsOf, tableShaOf, signedProblem, ruleFieldNames, CELLS_RULES, CELLS_GAP_KINDS, FIELD_DOCS, VOCAB_OPS, EXAMPLE_TABLES, DECIMALS_EXAMPLE, DATE_FORMATS, DECIMAL_STYLES, TABLE_MAX_CELLS, TABLE_MAX_CHARS, CLAIM_MAX } from "./rubric-cells.js";
 import { evalItemShape, resolveItemPath, cleanPiece, COMPARE_KINDS, UNIQUE_KINDS } from "./rubric-item-shape.js";
 import { MONTH_LANGS, MONTH_NAME_MAX } from "./rubric-months.js";
@@ -824,23 +824,23 @@ function runMustCarry(ctx, c) {
 export { carriesOnEdgesAt }; // rubric-carry.js; rubric-locate.js imports it from here
 
 /**
- * `carriesAny`: which signed phrases are in the field on word edges, in signed order. Forgiving: lowered text and lowered phrase.
- * Strict: ALSO the raw text with the phrase as signed, only for a phrase the forgiving pass found (so never looser).
- * COST (amendment 3; no cap, no counter): 2 normalizations of the field (lower + collapse, and collapse of the raw text, the latter
+ * `carriesAny`: which signed phrases are in the field on word edges, in signed order. Forgiving: text and phrase lowered and in NFC
+ * (`foldCarry`). Strict: ALSO in the signed case (NFC too), only for a phrase the forgiving pass found (so never looser).
+ * COST (amendment 3; no cap, no counter): 2 normalizations of the field (lower + NFC + collapse, and NFC + collapse of the raw text, the latter
  * only in strict mode and only when the forgiving pass found something) plus, per phrase, one KMP scan of the collapsed text per
  * pass: about (2 + 2 x phrases) x field length in the worst case, whatever the input (whitespace floods, near-miss phrases,
  * repeated letters, and `İ` all included). Strict re-scans the raw text for phrases the forgiving pass found, so it can take up to about twice as long when phrases are found. Each candidate match whose edge characters are non-ASCII (e.g. `İ`, accented letters) costs more to check than an ASCII edge. Bounding the field (output) size is the harness's job, because `gate.checkStep` holds the gate's ordering lock while it runs.
  */
 function carriedPhrases(text, c) {
   const strict = c.strict === true;
-  const lower = collapseWs(text.toLowerCase());
+  const lower = foldCarry(text);
   let raw = null; // collapsed raw text, built once and only when a strict pass needs it
   const found = [];
   for (const p of c.phrases) {
-    if (!carriesOnEdges(lower, p.toLowerCase())) continue;
+    if (!carriesOnEdges(lower, foldCarry(p))) continue;
     if (strict) {
-      raw ??= collapseWs(text);
-      if (!carriesOnEdges(raw, p)) continue;
+      raw ??= collapseWs(nfcBounded(text));
+      if (!carriesOnEdges(raw, nfcBounded(p))) continue;
     }
     found.push(p);
   }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Gate, createRubric, checkStep, renderGaps, rubricVocabulary, rubricSha } from "../src/index.js";
 import { makeTmpDir, cleanup, uniquePaths, measurePair, openAreas, countStringWork } from "./_helpers.js";
-import { carriesOnEdges } from "../src/primitives/rubric-carry.js";
+import { carriesOnEdges, nfcBounded } from "../src/primitives/rubric-carry.js";
 
 // carriesAny (RULED #69): an any-of phrase rule on word edges. Cases from fwdloop's POC F98.
 
@@ -455,4 +455,42 @@ test("growth ratio: doubling a whitespace-flood body roughly doubles the time", 
     assert.ok(t2 / t1 < 4, `8M took ${t2.toFixed(0)}ms vs ${t1.toFixed(0)}ms for 4M (ratio ${(t2 / t1).toFixed(2)}, linear is ~2, quadratic ~4+)`);
   }
   assert.ok(t2 < 20_000, `${t2.toFixed(0)}ms`);
+});
+
+// --- NFC: text that looks identical matches ---------------------------------------------------------
+
+const NFC = "caf\u00e9 au lait";
+const NFD = "cafe\u0301 au lait";
+const none = async (phrases, body, extra) => (await checkStep(mk([{ ...check(phrases, extra), rule: "carriesNone" }]), "a", { body })).verdict;
+
+test("NFC and NFD spellings match, both directions, fold and strict; carriesNone turns red", async () => {
+  for (const [phrase, body] of [[NFC, NFD], [NFD, NFC]]) {
+    for (const extra of [{}, { strict: true }]) {
+      assert.equal(await hit([phrase], body, extra), true, JSON.stringify([phrase, body, extra]));
+      assert.equal(await none([phrase], body, extra), "red", JSON.stringify([phrase, body, extra]));
+    }
+  }
+  assert.equal(await hit(["CAF\u00c9 au"], NFD), true, "case fold and NFC together");
+  assert.equal(await hit(["CAF\u00c9 au"], NFD, { strict: true }), false, "strict still needs the case");
+});
+
+test("a base character with 30 combining marks is normalized; with 31 it stays as written", async () => {
+  // the text is decomposed (e + n accents + b), the phrase composed: they meet only when the text is normalized
+  const body = (n) => `e${"\u0301".repeat(n)}b`;
+  const phrase = (n) => `\u00e9${"\u0301".repeat(n - 1)}b`;
+  for (const extra of [{}, { strict: true }]) {
+    assert.equal(await hit([phrase(30)], body(30), extra), true);
+    assert.equal(await hit([phrase(31)], body(31), extra), false);
+  }
+  assert.equal(nfcBounded(body(30)), body(30).normalize("NFC"));
+  assert.equal(nfcBounded(body(31)), body(31));
+  const around = `e\u0301 ${body(31)} e\u0301`;
+  assert.equal(nfcBounded(around), `\u00e9 ${body(31)} \u00e9`, "text beside a long run is still normalized");
+});
+
+test("NFC changes no acceptance and no rubricSha (value computed before the change)", () => {
+  const signed = { schema: 1, goal: "nfc", checkpoints: { a: { gating: true, checks: [{ id: "n", rule: "carriesNone", field: "body", phrases: [NFD, NFC] }] } } };
+  assert.equal(rubricSha(signed), "ac742bafc4fd0c5a91640a5dab7e49484df498aab7983efa0a228f2ae89b2a20");
+  assert.ok(createRubric(signed, { sha256: rubricSha(signed) }));
+  assert.equal(refused(["cafe\u0301"]).path.endsWith("phrases[0]"), true, "a phrase ending in a combining mark is refused, as before");
 });

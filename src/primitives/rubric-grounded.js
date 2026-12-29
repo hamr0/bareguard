@@ -10,7 +10,7 @@ import { parseGrammar, decToString, plainDecimal } from "./rubric-decimal.js";
 import { isIsoDay, MONTH_LANGS } from "./rubric-months.js";
 import { datesWritten } from "./rubric-locate.js";
 import { walkFormula } from "./rubric-formula.js";
-import { collapseWs, carriesOnEdges } from "./rubric-carry.js";
+import { collapseWs, carriesOnEdges, foldCarry } from "./rubric-carry.js";
 
 const CLIP = 120;
 const U_MINUS = 0x2212;
@@ -325,7 +325,7 @@ function formulaLiterals(where) {
     const times = parent !== null && read(parent, "op") === "times";
     for (const [field, kind] of [["num", "number"], ["percent", "percent"], ["date", "date"], ["text", "text"], ["phrase", "text"]]) {
       const v = read(node, field);
-      if (v !== undefined) out.push({ path: `${path}.${field}`, kind, value: v, times });
+      if (v !== undefined) out.push({ path: `${path}.${field}`, kind, value: v, times, phrase: field === "phrase" });
     }
   });
   return out;
@@ -340,7 +340,7 @@ function wordValues(words, lower) {
     try {
       const e = words[i];
       const word = isObj(e) ? read(e, "word") : undefined;
-      if (typeof word !== "string" || !phraseSaid(lower, word)) continue;
+      if (typeof word !== "string" || !phraseSaid(lower, word, lowerCarry)) continue;
       const percent = read(e, "percent");
       const num = read(e, "num");
       if (percent !== undefined && canonOf("number", percent) !== null) percents.add(canonOf("number", percent));
@@ -352,10 +352,13 @@ function wordValues(words, lower) {
   return { percents, nums };
 }
 
-/** Is `phrase` in the lowered, whitespace-collapsed `lower` at word edges, ignoring case? (the carriesAny matcher) */
-function phraseSaid(lower, phrase) {
-  const p = collapseWs(normalizeForQuote(phrase).toLowerCase()).trim();
-  return p !== "" && carriesOnEdges(lower, p);
+/** Lowered, whitespace collapsed, NOT in NFC: `equals` text matches exactly, so grounding it and the number words ignores case only. */
+const lowerCarry = (s) => collapseWs(s.toLowerCase());
+
+/** Is `phrase` in `hay` at word edges? `form` made `hay` from the text and is applied to the phrase too; `foldCarry` for a `phrase` literal, as `containsPhrase` matches it. */
+function phraseSaid(hay, phrase, form) {
+  const p = form(normalizeForQuote(phrase)).trim();
+  return p !== "" && carriesOnEdges(hay, p);
 }
 
 /** `groundedLiterals` for a `formula` / `formulaAll` check (RULED #93). */
@@ -367,21 +370,22 @@ function groundedFormula(check, text, words) {
   try {
     if (textOk) {
       let norm = normalizeForQuote(text);
-      const lower = collapseWs(norm.toLowerCase());
+      const lower = lowerCarry(norm);
+      const folded = foldCarry(norm);
       const lang = read(check, "lang");
       const written = MONTH_LANGS.includes(lang) ? datesWritten(norm, lang) : [];
       // a date as written is one token: its digits are not bare numbers
       for (const d of written) norm = norm.slice(0, d.start) + " ".repeat(d.end - d.start) + norm.slice(d.end);
       const s = scan(norm);
       for (const d of written) s.dates.add(d.iso);
-      said = { ...s, lower, words: wordValues(words, lower) };
+      said = { ...s, lower, folded, words: wordValues(words, lower) };
     }
   } catch {
     said = null; // a failure grounds nothing
   }
   const grounded = (l) => {
     if (said === null) return false;
-    if (l.kind === "text") return typeof l.value === "string" && phraseSaid(said.lower, l.value);
+    if (l.kind === "text") return typeof l.value === "string" && (l.phrase ? phraseSaid(said.folded, l.value, foldCarry) : phraseSaid(said.lower, l.value, lowerCarry));
     if (l.kind === "date") return canonOf("date", l.value) !== null && said.dates.has(l.value);
     const canon = canonOf("number", l.value);
     if (canon === null) return false;

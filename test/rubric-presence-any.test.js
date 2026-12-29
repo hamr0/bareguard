@@ -175,3 +175,13 @@ test("verdict-only presence: any-of green when only a later phrase hits (with an
     assert.equal(all.measured, "Nope");
   }
 });
+
+test("cited presence compares characters as stored, edges included: no NFC either way", async () => {
+  const forms = ["cafe\u0301 au lait", "caf\u00e9 au lait"];
+  for (const extra of [{}, { edges: true }]) {
+    for (const [source, other] of [forms, [...forms].reverse()]) {
+      assert.equal((await run([{ phrases: [other], ...extra }], source, source)).verdict, "red", JSON.stringify([extra, source]));
+      assert.equal((await run([{ phrases: [source], ...extra }], source, source)).verdict, "green");
+    }
+  }
+});

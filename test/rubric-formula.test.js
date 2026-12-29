@@ -44,6 +44,29 @@ const rowsOf = (where, extra, t = T) => {
   return r.rows;
 };
 
+// --- NFC --------------------------------------------------------------------------------------------
+
+test("containsPhrase matches NFC against NFD both directions; equals stays exact; 30 marks normalize, 31 stay as written", () => {
+  const t = mk(["S"], [["caf\u00e9 au lait"], ["cafe\u0301 au lait"], [`e${"\u0301".repeat(30)}b`], [`e${"\u0301".repeat(31)}b`]]);
+  const has = (phrase) => rowsOf({ op: "containsPhrase", col: "S", phrase }, {}, t);
+  assert.deepEqual(has("CAF\u00c9 au"), [2, 3]);
+  assert.deepEqual(has("cafe\u0301 au"), [2, 3]);
+  assert.deepEqual(has(`\u00e9${"\u0301".repeat(29)}b`), [4]);
+  assert.deepEqual(has(`\u00e9${"\u0301".repeat(30)}b`), []);
+  assert.deepEqual(rowsOf({ op: "equals", col: "S", text: "caf\u00e9 au lait" }, {}, t), [2]);
+});
+
+test("groundedLiterals: a phrase is said in either Unicode form; equals text still needs the same characters", () => {
+  const forms = ["caf\u00e9 au lait", "cafe\u0301 au lait"];
+  for (const [mine, asked] of [forms, [...forms].reverse()]) {
+    const phrase = groundedLiterals(F({ op: "containsPhrase", col: "S", phrase: mine }), `flag rows that mention ${asked} please`);
+    assert.deepEqual(phrase, { ok: true, missing: [] }, JSON.stringify([mine, asked]));
+    const exact = groundedLiterals(F({ op: "equals", col: "S", text: mine }), `rows that say ${asked}`);
+    assert.deepEqual(exact.missing.map((m) => m.path), ["where.text"]);
+    assert.equal(groundedLiterals(F({ op: "equals", col: "S", text: mine }), `rows that say ${mine}`).ok, true);
+  }
+});
+
 // --- nodes ------------------------------------------------------------------------------------------
 
 test("leaves, math and compares pick the right rows", () => {
