@@ -2430,7 +2430,9 @@ function renderSentence(g, more = 0) {
       const m = g.measured;
       const l = g.limit;
       const num = (v) => typeof v === "number" || typeof v === "string";
-      const meas = num(m) && num(l) ? ` (${m} vs ${l})` : num(m) ? ` (${m})` : "";
+      // a string `measured` is the worker's claim: rendered like an item, so a newline in it never lands raw
+      const show = (v) => (typeof v === "string" ? quoteList([v], true) : v);
+      const meas = num(m) && num(l) ? ` (${show(m)} vs ${show(l)})` : num(m) ? ` (${show(m)})` : "";
       return `${g.id}: ${CELLS_GAP_KINDS[kind]}${meas}${items.length ? `: ${quoteList(items, true)}` : ""}${n > 0 ? ` and ${n} more` : ""}`;
     }
     if (kind === "none-found") {
