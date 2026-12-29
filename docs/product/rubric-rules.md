@@ -271,6 +271,7 @@ Red from the claim: `claim-missing`, `claim-malformed`, `claim-unreadable`, `cla
 | `daysSince` | whole days from a date to the signed `asOf` (`{ value }` for a cell, `{ days: { "<row>": n } }` for a column) | `value-mismatch` (cell), `days-mismatch` (column) |
 | `earliest` | the earliest date of a column (`{ value: "<date>" }`) | `value-mismatch`, `no-values` |
 | `latest` | the latest date of a column (`{ value: "<date>" }`) | `value-mismatch`, `no-values` |
+| `formula` | a signed formula tree (below): the matching rows (`{ rows }`), or one value over them with `aggregate` (`{ value }`) | `rows-missing`, `rows-extra`, `rows-duplicated`, `value-mismatch`, `no-values` |
 
 ### `table`: no claim, checks the table itself
 Fields: `table`, `op`, plus the op's fields. Example: `{ id: "ids-unique", rule: "table", table: "t", op: "noDuplicates", column: "Id" }`
@@ -284,6 +285,14 @@ Fields: `table`, `op`, plus the op's fields. Example: `{ id: "ids-unique", rule:
 | `rowCount` | exactly `n` rows | `row-count` |
 | `noEmptyRows` | no row with every cell blank; one table per input, so split a multi-table file before handing it over | `empty-rows` |
 | `rowMath` | on every matching row, `result` = `a` `fn` `b` (add, sub, mul, div, pct) | `row-math-mismatch` |
+| `formulaAll` | a signed formula tree (below) is true on every row | `formula-failed` |
+
+### `formula` / `formulaAll`: a signed formula tree (ruling #93, unreleased)
+For a rule the fixed ops cannot say: math between columns, percents, dates, and/or/not. `where` is one boolean tree of closed node shapes, signed and typed at `createRubric`; the math is exact fractions. Example: `{ id: "over", rule: "cells", table: "t", claim: "answer", op: "formula", where: { op: "gte", left: { col: "Spend" }, right: { op: "plus", args: [{ col: "Budget" }, { op: "percentOf", pct: { percent: 5 }, of: { col: "Budget" } }] } } }` with output `{ answer: { rows: [2, 7] } }`.
+- Nodes: `col`, `num`, `percent`, `date`, `agg`; `plus` `minus` `times` `divide` `percentOf` `daysBetween`; `gt` `gte` `lt` `lte` `eq`; `equals` `containsPhrase` `isEmpty`; `and` `or` `not`. At most 64 nodes, depth 8.
+- A blank or unreadable cell, or a divide by zero, is UNKNOWN (not true, not false). `formula` leaves unknown rows out; `formulaAll` is red on them unless `allowEmpty: true` and the cause is only blanks.
+- `full.matches` lists the true and the unknown rows. `formulaRows(check, tables)` gives the same answer without a claim.
+- Full semantics: [cells-prd.md](cells-prd.md) §14.
 
 ### `diff`: before table vs after table
 Fields: `before`, `after`, `keyColumn` (required: rows are aligned by it), `op`, plus the op's fields. Example: `{ id: "only-tax", rule: "diff", before: "t", after: "a", keyColumn: "Id", op: "onlyColumnsChanged", columns: ["Tax", "Total"] }`
