@@ -1,12 +1,12 @@
 ---
 type: product
-title: "cells — a signed rubric check computed over caller-given table rows (released in 0.26.0; §14 unreleased)"
-status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) released in 0.44.0; §14 (ruling #93) unreleased, no version picked
+title: "cells — a signed rubric check computed over caller-given table rows (released in 0.26.0; §14 released in 0.45.0)"
+status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) released in 0.44.0; §14 (ruling #93) released in 0.45.0
 ---
 
 # cells — spec
 
-Status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) released in 0.44.0; §14 (ruling #93) unreleased, no version picked (hamr's pick). POC done (2026-10-22), defaults ruled, build details settled in §10.
+Status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) released in 0.44.0; §14 (ruling #93) released in 0.45.0. POC done (2026-10-22), defaults ruled, build details settled in §10.
 Parent spec: [rubric-prd.md](rubric-prd.md) (laws §2, vocabulary §4). Ruling: #67 in rubric-prd.md §12.
 
 ## 0. In one paragraph
@@ -446,7 +446,7 @@ An input is ONE table. A file holding several tables split by a blank line is ga
 
 Neither op reads a number, so `decimals` on either is "is not a recognised field" (12.4). `rowCount` under `cells` takes no `column`.
 
-## 14. Signed formula tree (RULED #93, 2026-12-29; unreleased, no version picked)
+## 14. Signed formula tree (RULED #93, 2026-12-29; released in 0.45.0)
 
 Ruling #93 (rubric-prd.md §12), hamr; requested by bareloop, shape settled with bareloop, their test 2 passed. A rule such as "Spend at least 5% over its Budget" or "Hinges or Washers under half the reorder level" cannot be signed with fixed ops and AND-only conditions. A closed, typed TREE can. This overrides §3 ("no free formula language") and §4 ("AND only, no OR") for these two ops only. It is not a language: there is no parser, no text, no user code, a closed list of node shapes, signed by the person, and bareguard stays a deterministic checker (it recomputes over caller-given typed rows and compares; it never runs a model and never guesses). Every other op, its `rubricSha` and every verdict are unchanged.
 
@@ -497,6 +497,6 @@ Caps: at most 64 nodes and depth 8 (the root is depth 1; every object node count
 - `groundedLiterals(check, text, words?)` walks a formula tree. Every `{ num }`, `{ date }`, `{ percent }`, `text` and `phrase` must be in the person's words (text and phrase at word edges ignoring case; kind `"text"`; a phrase is looked for in Unicode NFC, `equals` text and number words as stored, ruling #94). Formula trees only: a number written with `%` grounds only a `{ percent }` leaf, and a `{ percent }` leaf is grounded only by a `%` form (or a word entry). `words` is the CALLER's number words, `[{ word: "half", percent: 50 }, { word: "twice", num: 2 }]`: an entry grounds only in its role (a percent entry only a `{ percent }` leaf, a num entry only a direct argument of `times`), and the word must be in the text at word edges; bareguard keeps no word table. Dates as written ("1 December 2026") ground only when the check signs `lang` (en de fr es it pt nl, the #68 month tables and date forms); a written date's digits are then not bare numbers. Absent `lang` = ISO only. The literals of other checks are read exactly as before. `equals` text GROUNDS ignoring case but MATCHES exactly, so a case mismatch gives `{ rows: [] }`: show the rows to the person.
 - `checkSchema` offers the tree only with the opt-in arg `formula: true`: the ops `formula` / `formulaAll`, their fields, `where` as `anyOf` the condition list or one node, and `$defs` / `$ref` (it cannot express types, depth or node count; `createRubric` checks those). Absent or `false` the output is byte-identical to 0.44.0, so a caller whose provider rejects `$defs` or recursion is unaffected. `rubricVocabulary` lists the two ops either way, so a caller that builds a prompt or accepts ops from the vocabulary must take the op list from the schema's `op` enum.
 
-### 14.6 SemVer surface (unreleased)
+### 14.6 SemVer surface (0.45.0)
 
 The ops `cells.formula` and `table.formulaAll`; the check fields `where` (tree form), `aggregate`, `percentColumns`, `lang` and their keys; the node shapes and `op` names of 14.2; the caps (64, 8, 2-16, 400 digits, 50 `percentColumns`); the unknown rules of 14.3; the work limit of 5,000,000 units; the gap kinds `formula-failed` and `formula-too-large`; `full.matches` and its keys; `formulaRows` and its result shape; the third argument of `groundedLiterals` and the missing kinds `percent` and `text`; the `checkSchema` argument `formula` and the `$defs` form it emits.

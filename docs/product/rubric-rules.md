@@ -288,7 +288,7 @@ Fields: `table`, `op`, plus the op's fields. Example: `{ id: "ids-unique", rule:
 | `rowMath` | on every matching row, `result` = `a` `fn` `b` (add, sub, mul, div, pct) | `row-math-mismatch` |
 | `formulaAll` | a signed formula tree (below) is true on every row | `formula-failed`, `unreadable-cell`, `div-zero` |
 
-### `formula` / `formulaAll`: a signed formula tree (ruling #93, unreleased)
+### `formula` / `formulaAll`: a signed formula tree (ruling #93, released in 0.45.0)
 For a rule the fixed ops cannot say: math between columns, percents, dates, and/or/not. `where` is one boolean tree of closed node shapes, signed and typed at `createRubric`; the math is exact fractions. Example: `{ id: "over", rule: "cells", table: "t", claim: "answer", op: "formula", where: { op: "gte", left: { col: "Spend" }, right: { op: "plus", args: [{ col: "Budget" }, { op: "percentOf", pct: { percent: 5 }, of: { col: "Budget" } }] } } }` with output `{ answer: { rows: [2, 7] } }`.
 - Nodes: `col`, `num`, `percent`, `date`, `agg`; `plus` `minus` `times` `divide` `percentOf` `daysBetween`; `gt` `gte` `lt` `lte` `eq`; `equals` `containsPhrase` `isEmpty`; `and` `or` `not`. At most 64 nodes, depth 8.
 - A blank or unreadable cell, or a divide by zero, is UNKNOWN (not true, not false). An unreadable cell or a divide by zero that decides a row is red `unreadable-cell` / `div-zero` in both ops; a blank is quiet in `formula` and red in `formulaAll` unless `allowEmpty: true`.
