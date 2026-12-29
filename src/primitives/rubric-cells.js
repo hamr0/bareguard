@@ -1691,25 +1691,13 @@ export function tableShaOf(raw) {
 }
 
 /**
- * The rows a signed `formula` / `formulaAll` check matches on these tables, without a claim (RULED #93). The check's own evaluator.
- * @param {object} check a signed or drafted `cells` `formula` or `table` `formulaAll` check (not mutated)
- * @param {Object<string, {header: string[], rows: {rowNumber: number, cells: string[]}[]}>} tables
- * @param {{name: string, sha256: string}[]} [inputs] the spec's `inputs` (`rubric.inputs`): with it the table must hash to its signed sha256
+ * The body of `formulaRows` (rubric.js), which hands in `c` already copied by createRubric's own `snapshot`: the ONE gate on a check's
+ * shape and depth, so the two cannot accept different trees. Never throws.
+ * @param {any} c @param {any} tables @param {any} [inputs]
  * @returns {{ ok: true, rows: number[], unknown: number[], value?: number } | { ok: false, kind: "table-invalid"|"sha-mismatch"|"check-invalid" }}
- * @when Reach for this when you need the answer of a signed formula itself, before or without a worker's claim: to show the person which rows their rule picks while they sign it, or to hand a report writer the true rows. It is the evaluator `checkStep` uses, so the two cannot disagree; to judge a claim use `checkStep`.
- * @category rubric
- * @signature formulaRows(check: object, tables: object, inputs?: {name: string, sha256: string}[]) => { ok: boolean, rows?: number[], unknown?: number[], value?: number, kind?: string }
- * @fails Never throws. `{ ok: false, kind }`: "check-invalid" (not a valid formula or formulaAll check as createRubric would accept it, hostile or unclonable input, or a column the table does not have), "table-invalid" (the table is missing, malformed or over the size caps), "sha-mismatch" (only when `inputs` names the table with another sha256; without `inputs` the hash is not checked). `rows` = rows where the tree is true (every row in range without `where`); `unknown` = rows with a blank or unreadable cell or a divide by zero that decides nothing. `value` only with `aggregate`, and absent when the check would be red `no-values` or `unreadable-cell`, or the value is too large to be a number.
- * @example
- * import { formulaRows } from "bareguard";
- * const sheet = { header: ["Spend", "Budget"], rows: [{ rowNumber: 2, cells: ["105", "100"] }, { rowNumber: 3, cells: ["104.99", "100"] }, { rowNumber: 4, cells: ["", "100"] }] };
- * const over = { op: "gte", left: { col: "Spend" }, right: { op: "plus", args: [{ col: "Budget" }, { op: "percentOf", pct: { percent: 5 }, of: { col: "Budget" } }] } };
- * formulaRows({ id: "over", rule: "cells", table: "t", claim: "a", op: "formula", where: over }, { t: sheet });
- * // { ok: true, rows: [2], unknown: [4] }
  */
-export function formulaRows(check, tables, inputs) {
+export function formulaRowsOf(c, tables, inputs) {
   try {
-    const c = structuredClone(check); // read once: a getter or later mutation cannot change what was validated
     const rule = c?.op === "formula" ? "cells" : c?.op === "formulaAll" ? "table" : null;
     if (rule === null || c.rule !== rule || signedProblem(rule, c) !== null) return { ok: false, kind: "check-invalid" };
     let t;

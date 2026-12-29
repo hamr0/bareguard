@@ -55,6 +55,7 @@ export {
   createRubric,
   rubricSha,
   tableSha,
+  formulaRows,
   checkStep,
   runTableChecks,
   renderGaps,
@@ -64,4 +65,3 @@ export {
 } from "./primitives/rubric.js";
 export { checkTables, checkSchema, claimSchema } from "./primitives/rubric-helpers.js";
 export { groundedValues, groundedLiterals } from "./primitives/rubric-grounded.js";
-export { formulaRows } from "./primitives/rubric-cells.js";

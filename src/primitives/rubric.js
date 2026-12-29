@@ -18,8 +18,9 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { resolveWithSymlinks, findSymlinkComponent, within, norm } from "./fs.js";
+import { MAX_DEPTH as FORMULA_MAX_DEPTH } from "./rubric-formula.js";
 import { collapseWs, carriesOnEdges, carriesOnEdgesAt } from "./rubric-carry.js";
-import { evaluate, makeEnv, tableShaOf, signedProblem, ruleFieldNames, CELLS_RULES, CELLS_GAP_KINDS, FIELD_DOCS, VOCAB_OPS, EXAMPLE_TABLES, DECIMALS_EXAMPLE, DATE_FORMATS, DECIMAL_STYLES, TABLE_MAX_CELLS, TABLE_MAX_CHARS, CLAIM_MAX } from "./rubric-cells.js";
+import { evaluate, makeEnv, formulaRowsOf, tableShaOf, signedProblem, ruleFieldNames, CELLS_RULES, CELLS_GAP_KINDS, FIELD_DOCS, VOCAB_OPS, EXAMPLE_TABLES, DECIMALS_EXAMPLE, DATE_FORMATS, DECIMAL_STYLES, TABLE_MAX_CELLS, TABLE_MAX_CHARS, CLAIM_MAX } from "./rubric-cells.js";
 import { evalItemShape, resolveItemPath, cleanPiece, COMPARE_KINDS, UNIQUE_KINDS } from "./rubric-item-shape.js";
 import { MONTH_LANGS, MONTH_NAME_MAX } from "./rubric-months.js";
 import { parseBound, compareBounds, decideQuote, parseClaimValue, displayCanon, parseClaimText, textPresent, textAfter, textSpanPresent, textSpanAfter } from "./rubric-locate.js";
@@ -141,6 +142,9 @@ const MAX_SIGNED_LEN = 1000; // a signed name/phrase/value is refused past this 
 const FAULT_DETAIL_CLIP = 200;
 export const MAX_LIST = 100_000; // caller/output list we will walk (each filesChanged path costs an lstat)
 const MAX_SNAPSHOT_DEPTH = 16;
+// RULED #93: a formula `where` costs TWO levels per tree node (`args` array + object), so its subtree gets its own budget, enough for
+// checkFormula to refuse a too-deep tree itself (at MAX_DEPTH + 1). Every other value keeps the limit above.
+const FORMULA_WHERE_LEVELS = 2 * FORMULA_MAX_DEPTH + 4;
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const FOUNDATIONAL_IDS = new Set(["happened", "clean", "agree", "signed"]);
 const SHA_HEX = /^[0-9a-f]{64}$/;
@@ -188,8 +192,8 @@ function deepFreeze(o) {
  * a cycle). Every value is read exactly once, so later validation sees what the
  * hash saw.
  */
-function snapshot(v, where, depth) {
-  if (depth > MAX_SNAPSHOT_DEPTH) throw fail(where, "is nested too deeply (or cyclic)");
+function snapshot(v, where, depth, max = MAX_SNAPSHOT_DEPTH) {
+  if (depth > max) throw fail(where, "is nested too deeply (or cyclic)");
   if (v === null) return null;
   const t = typeof v;
   if (t === "string" || t === "boolean") return v;
@@ -203,15 +207,19 @@ function snapshot(v, where, depth) {
       const out = [];
       const len = v.length;
       if (!Number.isInteger(len) || len > MAX_LIST) throw fail(where, "is an array that is too long");
-      for (let i = 0; i < len; i++) out.push(snapshot(v[i], `${where}[${i}]`, depth + 1));
+      for (let i = 0; i < len; i++) out.push(snapshot(v[i], `${where}[${i}]`, depth + 1, max));
       return out;
     }
     const proto = Object.getPrototypeOf(v);
     if (proto !== Object.prototype && proto !== null) throw fail(where, "must be a plain object");
     const out = Object.create(null);
+    const op = Object.getOwnPropertyDescriptor(v, "op")?.value;
+    const formula = op === "formula" || op === "formulaAll";
     for (const k of Object.keys(v)) {
       if (RESERVED_KEYS.has(k)) throw fail(`${where}.${k}`, "is a reserved key name");
-      out[k] = snapshot(v[k], `${where}.${k}`, depth + 1);
+      // extended at most ONCE on a path (max is still the default), so a cycle through `where` stays bounded
+      const childMax = formula && k === "where" && max === MAX_SNAPSHOT_DEPTH ? depth + 1 + FORMULA_WHERE_LEVELS : max;
+      out[k] = snapshot(v[k], `${where}.${k}`, depth + 1, childMax);
     }
     return out;
   } catch (e) {
@@ -2187,6 +2195,33 @@ export function createRubric(spec, opts) {
 
 function canonSha(copy) {
   return sha256Hex(canon(copy));
+}
+
+/**
+ * The rows a signed `formula` / `formulaAll` check matches on these tables, without a claim (RULED #93). The check's own evaluator.
+ * @param {object} check a signed or drafted `cells` `formula` or `table` `formulaAll` check (not mutated)
+ * @param {Object<string, {header: string[], rows: {rowNumber: number, cells: string[]}[]}>} tables
+ * @param {{name: string, sha256: string}[]} [inputs] the spec's `inputs` (`rubric.inputs`): with it the table must hash to its signed sha256
+ * @returns {{ ok: true, rows: number[], unknown: number[], value?: number } | { ok: false, kind: "table-invalid"|"sha-mismatch"|"check-invalid" }}
+ * @when Reach for this when you need the answer of a signed formula itself, before or without a worker's claim: to show the person which rows their rule picks while they sign it, or to hand a report writer the true rows. It is the evaluator `checkStep` uses, so the two cannot disagree; to judge a claim use `checkStep`.
+ * @category rubric
+ * @signature formulaRows(check: object, tables: object, inputs?: {name: string, sha256: string}[]) => { ok: boolean, rows?: number[], unknown?: number[], value?: number, kind?: string }
+ * @fails Never throws. `{ ok: false, kind }`: "check-invalid" (not a valid formula or formulaAll check as createRubric would accept it, hostile or unclonable input, or a column the table does not have), "table-invalid" (the table is missing, malformed or over the size caps), "sha-mismatch" (only when `inputs` names the table with another sha256; without `inputs` the hash is not checked). `rows` = rows where the tree is true (every row in range without `where`); `unknown` = rows with a blank or unreadable cell or a divide by zero that decides nothing. `value` only with `aggregate`, and absent when the check would be red `no-values` or `unreadable-cell`, or the value is too large to be a number.
+ * @example
+ * import { formulaRows } from "bareguard";
+ * const sheet = { header: ["Spend", "Budget"], rows: [{ rowNumber: 2, cells: ["105", "100"] }, { rowNumber: 3, cells: ["104.99", "100"] }, { rowNumber: 4, cells: ["", "100"] }] };
+ * const over = { op: "gte", left: { col: "Spend" }, right: { op: "plus", args: [{ col: "Budget" }, { op: "percentOf", pct: { percent: 5 }, of: { col: "Budget" } }] } };
+ * formulaRows({ id: "over", rule: "cells", table: "t", claim: "a", op: "formula", where: over }, { t: sheet });
+ * // { ok: true, rows: [2], unknown: [4] }
+ */
+export function formulaRows(check, tables, inputs) {
+  let c;
+  try {
+    c = snapshot(check, "check", 0); // createRubric's own copy and limits (read once)
+  } catch {
+    return { ok: false, kind: "check-invalid" };
+  }
+  return formulaRowsOf(c, tables, inputs);
 }
 
 /**

@@ -632,3 +632,92 @@ test("bareloop test 2: every reference formula and all 72 live AI formulas give 
   }
   assert.equal(verdicts, 192);
 });
+
+// --- one gate for createRubric and formulaRows (tree depth is in NODES, not JSON levels) ----------------
+
+const LEAF = { op: "isEmpty", col: "A" };
+const nest = (start, levels, step) => {
+  let v = start;
+  for (let i = 0; i < levels; i++) v = step(v);
+  return v;
+};
+// each builds a `where` whose tree is exactly `d` nodes deep, the chain made of ONE op kind
+const AT_DEPTH = {
+  and: (d) => nest(LEAF, d - 1, (w) => and(w, LEAF)),
+  or: (d) => nest(LEAF, d - 1, (w) => or(LEAF, w)),
+  not: (d) => nest(LEAF, d - 1, not),
+  plus: (d) => cmp("gt", nest(num(1), d - 2, (v) => math("plus", v, num(1))), num(0)),
+  minus: (d) => cmp("gt", nest(num(1), d - 2, (v) => math("minus", num(1), v)), num(0)),
+  times: (d) => cmp("gt", nest(num(1), d - 2, (v) => math("times", v, num(1))), num(0)),
+  divide: (d) => cmp("gt", nest(num(1), d - 2, (v) => math("divide", v, num(1))), num(0)),
+  percentOf: (d) => cmp("gt", nest(col("A"), d - 2, (v) => pct(5, v)), num(0)),
+  // daysBetween gives a number, so it cannot nest in itself: it sits at the bottom of a `plus` chain
+  daysBetween: (d) => cmp("gt", nest({ op: "daysBetween", from: { date: "2026-01-01" }, to: { date: "2026-01-02" } }, d - 3, (v) => math("plus", v, num(1))), num(0)),
+};
+const bothSay = (check, t) => {
+  let made = null;
+  try {
+    make(check, t);
+  } catch (e) {
+    made = e;
+  }
+  return { made, rows: formulaRows(check, { t }) };
+};
+
+test("depth 8 is accepted and depth 9 refused, by createRubric AND formulaRows, for every op kind", () => {
+  const t = mk(["A"], [["1"]]);
+  for (const [name, build] of Object.entries(AT_DEPTH)) {
+    for (const [rule, check] of [["cells", F(build(8))], ["table", A(build(8))]]) {
+      const got = bothSay(check, t);
+      assert.equal(got.made, null, `${name} ${rule}: ${got.made?.message}`);
+      assert.equal(got.rows.ok, true, `${name} ${rule}`);
+    }
+    const deeper = bothSay(F(build(9)), t);
+    assert.match(deeper.made?.message ?? "accepted", /the tree is deeper than 8/, name);
+    assert.match(deeper.made.path, /^spec\.checkpoints\.cp\.checks\[0\]\.where(\.[a-z]+(\[\d\])?){8}$/, name);
+    assert.deepEqual(deeper.rows, { ok: false, kind: "check-invalid" }, name);
+  }
+});
+
+test("the widest legal trees pass both: 16 args, 64 nodes, and 64 nodes at depth 8", () => {
+  const t = mk(["A"], [["1"]]);
+  const wide = (k) => and(...Array.from({ length: k }, () => gt("A", 0)));
+  const sixtyFour = not(or(wide(16), wide(4)));
+  const deepAndWide = nest(wide(16), 5, (w) => and(w, LEAF)); // wide(16) is depth 3, so depth 8; 49 + 5 * 2 = 59 nodes
+  for (const where of [wide(16), sixtyFour, deepAndWide]) {
+    const got = bothSay(F(where), t);
+    assert.equal(got.made, null, got.made?.message);
+    assert.equal(got.rows.ok, true);
+  }
+  assert.equal(claimSchema(F(AT_DEPTH.and(8))).required[0], "rows");
+  assert.deepEqual(checkTables(spec([F(AT_DEPTH.plus(8))], t), { t }), []);
+});
+
+test("what createRubric will not copy, formulaRows refuses too", () => {
+  class Node { constructor() { this.op = "isEmpty"; this.col = "A"; } }
+  const t = mk(["A"], [["1"]]);
+  for (const check of [F(new Node()), F(gt("A", 0), { range: undefined }), F(gt("A", 0), { text: () => 1 })]) {
+    const got = bothSay(check, t);
+    assert.notEqual(got.made, null);
+    assert.deepEqual(got.rows, { ok: false, kind: "check-invalid" });
+  }
+});
+
+test("the snapshot limit still refuses cycles, 10,000-deep objects, and everything outside a formula `where` as before", () => {
+  const t = mk(["A"], [["1"]]);
+  const deep = (n) => nest(1, n, (v) => ({ x: v }));
+  const loop = { op: "not" };
+  loop.arg = loop;
+  const selfCheck = { id: "f", rule: "cells", table: "t", claim: "c", op: "formula" };
+  selfCheck.where = selfCheck; // a cycle through `where`: the extension applies once only
+  for (const check of [F(loop), F(deep(10_000)), selfCheck, F(gt("A", 0), { aggregate: deep(12) })]) {
+    const got = bothSay(check, t);
+    assert.match(got.made?.message ?? "accepted", /nested too deeply \(or cyclic\)/);
+    assert.deepEqual(got.rows, { ok: false, kind: "check-invalid" });
+  }
+  // a non-formula check keeps the limit of 16 levels: the check is at level 4, so a `where` value deep(n) bites from n = 12
+  const old = (value) => ({ id: "c", rule: "cells", table: "t", claim: "c", op: "countIf", where: value });
+  assert.throws(() => make(old(deep(11)), t), /where must be a list/);
+  assert.throws(() => make(old(deep(12)), t), /nested too deeply/);
+  assert.throws(() => rubricSha(spec([old(deep(12))], t)), /nested too deeply/);
+});
