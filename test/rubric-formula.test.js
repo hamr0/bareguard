@@ -5,6 +5,7 @@ import { Gate, createRubric, checkStep, checkTables, checkSchema, claimSchema, f
 import { validate } from "./_json-schema.js";
 import { mk } from "./_cells-helpers.js";
 import { makeTmpDir, cleanup, uniquePaths } from "./_helpers.js";
+import { addDecimalRat, ratOfDec } from "../src/primitives/rubric-formula.js";
 
 // Ruling #93 (docs/product/cells-prd.md §14): the signed formula tree. All data is invented.
 
@@ -232,6 +233,25 @@ test("top-level aggregate: an unreadable cell on a matching row is red unreadabl
   assert.deepEqual(r.gaps[0].items, ["3:A"]);
   assert.equal("value" in formulaRows(all, { t }), false);
   assert.equal((await run(F(cmp("lt", col("B"), num(15)), { aggregate: { fn: "sum", column: "A" } }), t, { value: 3 })).verdict, "green");
+});
+
+test("a sum of long-decimal cells is the exact sum, in lowest terms once the denominator is long", () => {
+  const gcd = (a, b) => (b === 0n ? (a < 0n ? -a : a) : gcd(b, a % b));
+  const dec = (neg, int, frac) => ({ neg, int, frac });
+  const long = "0".repeat(398) + "1";
+  const cells = [dec(false, "0", long), dec(false, "123", "45"), dec(true, "7", "5"), dec(false, "0", "9".repeat(399)), dec(true, "0", long), dec(false, "0", "5".repeat(40)), dec(true, "900000", "")];
+  for (let start = 0; start < cells.length; start++) {
+    let sum = null;
+    let scaled = 0n; // the oracle: every cell over one shared 10^399
+    for (const c of [...cells.slice(start), ...cells.slice(0, start)]) {
+      const v = BigInt(c.int + c.frac.padEnd(399, "0"));
+      scaled += c.neg ? -v : v;
+      sum = sum === null ? ratOfDec(c) : addDecimalRat(sum, ratOfDec(c));
+      assert.equal(sum.n * 10n ** 399n, scaled * sum.d, "same value");
+      if (sum.d > 1n << 64n) assert.equal(gcd(sum.n, sum.d), 1n, "lowest terms");
+      assert.ok(sum.d > 0n);
+    }
+  }
 });
 
 test("{ agg } leaf: whole table or range, computed exactly; empty sum and count are 0, empty average/min/max and unreadable are unknown", () => {

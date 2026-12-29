@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { EN_MONTHS_3, MONTH_LANGS, RE_ISO, isRealDay } from "./rubric-months.js";
 import { isNonArrayObject } from "./plain-object.js";
 import { parseGrammar, decToString } from "./rubric-decimal.js";
-import { checkFormula, evalFormula, ratOfDec, ratOfInt, addRat, divRat, compareRat, ratToNumber, BLANK, BAD, PERCENT_AS } from "./rubric-formula.js";
+import { checkFormula, evalFormula, ratOfDec, ratOfInt, addDecimalRat, divRat, compareRat, ratToNumber, BLANK, BAD, PERCENT_AS } from "./rubric-formula.js";
 
 // --- constants ---------------------------------------------------------------
 
@@ -976,7 +976,7 @@ function exactAggregate(fn, column, rows, idx, dec) {
     n++;
     if (value === null) value = v;
     else if (fn === "min" || fn === "max") value = compareRat(v, value) === (fn === "min" ? -1 : 1) ? v : value;
-    else value = addRat(value, v);
+    else value = addDecimalRat(value, v);
   }
   if (fn === "sum") value ??= ratOfInt(0);
   else if (fn === "average" && value !== null) value = divRat(value, ratOfInt(n));

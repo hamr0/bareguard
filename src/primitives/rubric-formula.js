@@ -225,10 +225,21 @@ const gcd = (a, b) => {
 };
 // Fractions are reduced only once a denominator passes this: a gcd on every cell was the main cost, and compares cross-multiply anyway.
 const REDUCE_OVER = 1n << 64n;
-/** A fraction; `d` must be > 0. @param {bigint} n @param {bigint} [d] @returns {Rat} */
-function rat(n, d = 1n) {
+// gcd(n, d) for d = 2^x * 5^y (a cell, or a sum of cells): each common factor is a 2 or a 5, so it shows in the remainders mod 10^18.
+// The same result as `gcd`, without its long walk down two long numbers on every row of a sum holding one long-decimal cell.
+const TEN = 10n ** 18n;
+function decimalGcd(n, d) {
+  let g = 1n;
+  for (;;) {
+    const c = gcd(gcd(n % TEN, TEN), d % TEN); // `n % TEN` goes first: `gcd` drops the sign of its first argument only
+    if (c === 1n) return g;
+    g *= c; n /= c; d /= c;
+  }
+}
+/** A fraction; `d` must be > 0, and 2^x * 5^y when `common` is `decimalGcd`. @param {bigint} n @param {bigint} [d] @returns {Rat} */
+function rat(n, d = 1n, common = gcd) {
   if (d > REDUCE_OVER) {
-    const g = gcd(n, d);
+    const g = common(n, d);
     if (g > 1n) { n /= g; d /= g; }
   }
   return { n, d };
@@ -237,7 +248,7 @@ function rat(n, d = 1n) {
 /** An exact decimal `{neg, int, frac}` (rubric-decimal.js) as a fraction. */
 export function ratOfDec(dec) {
   const n = BigInt(dec.int + dec.frac);
-  return rat(dec.neg ? -n : n, 10n ** BigInt(dec.frac.length));
+  return rat(dec.neg ? -n : n, 10n ** BigInt(dec.frac.length), decimalGcd);
 }
 /** A finite JS number as the fraction of its shortest decimal form (0.1 is exactly one tenth). */
 export function ratOfNumber(v) {
@@ -248,8 +259,10 @@ export function ratOfNumber(v) {
   return ratOfDec(dec);
 }
 export const ratOfInt = (i) => ({ n: BigInt(i), d: 1n });
-/** @param {Rat} a @param {Rat} b */
-export const addRat = (a, b) => (a.d === b.d ? rat(a.n + b.n, a.d) : rat(a.n * b.d + b.n * a.d, a.d * b.d));
+/** @param {Rat} a @param {Rat} b @param {(n: bigint, d: bigint) => bigint} [common] */
+export const addRat = (a, b, common) => (a.d === b.d ? rat(a.n + b.n, a.d, common) : rat(a.n * b.d + b.n * a.d, a.d * b.d, common));
+/** `addRat` for two decimals (cells, or sums of cells), the running sum of a column. @param {Rat} a @param {Rat} b */
+export const addDecimalRat = (a, b) => addRat(a, b, decimalGcd);
 /** @param {Rat} a @param {Rat} b */
 export const divRat = (a, b) => (b.n < 0n ? rat(-a.n * b.d, a.d * -b.n) : rat(a.n * b.d, a.d * b.n));
 /** @param {Rat} a @param {Rat} b */
