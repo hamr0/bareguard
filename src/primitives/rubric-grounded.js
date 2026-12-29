@@ -410,7 +410,8 @@ function groundedFormula(check, text, words) {
  * `where[i].value` for gt gte lt lte eq and `where[i].lo` / `.hi` for between (numbers); `where[i].value` for before after dateOn and
  * `where[i].lo` / `.hi` for dateBetween, and `asOf` (dates); the row-math `b.const` (a number). Not read: `equals` text, `needle`,
  * `keyValue`, band bounds, `n`, `tolerance`, `range`, `exceptKeys`. Built on `groundedValues`, so the reader rules are the same.
- * A `formula` / `formulaAll` check (RULED #93) is walked as a tree: every `num`, `percent`, `date`, `text` and `phrase`. There a
+ * A `formula` / `formulaAll` check (RULED #93) is walked as a tree: every `num`, `percent`, `date`, `text` and `phrase` (a `phrase` is
+ * looked for in Unicode NFC, as `containsPhrase` matches it; `equals` text and number words compare characters as stored). There a
  * number written with "%" grounds only a `{ percent }` (and only that form grounds one), `words` may name number words, and a signed
  * `lang` reads dates as written.
  * @param {object} check a drafted check (a plain object; not mutated)

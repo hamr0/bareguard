@@ -1017,7 +1017,8 @@ function normalizeUntil(s) {
 /**
  * A presence decide. ALL-of by default (red `phrase-missing`, the first missing phrase); `any: true` is green when at least one
  * phrase is there (red `none-found`, no phrase in it; RULED #79). `edges: true` finds each phrase with carriesAny's word-edge matcher
- * (one linear KMP scan per phrase, no RegExp from signed input), else a case-insensitive substring. A found phrase's evidence span is
+ * (one linear KMP scan per phrase, no RegExp from signed input), else a case-insensitive substring. Either way characters are compared
+ * as stored: no NFC here, unlike `carriesAny` (RULED #94). A found phrase's evidence span is
  * its FIRST occurrence by the same matcher, mapped back to `text` when lower-casing changed its length (U+0130).
  */
 function evalPresence(decide, text, sp) {

@@ -1,7 +1,7 @@
 // The `carriesAny` matcher (RULED #69), a LEAF module (it imports nothing): single-spaced phrases found on word edges in
 // whitespace-collapsed text. One matcher for `carriesAny` / `carriesNone`, the formula op `containsPhrase`, `groundedLiterals` and
-// the `cited` presence decide with `edges`, without an import cycle. Which FORM it is fed is the caller's: the first three lower
-// and NFC (`foldCarry`; `groundedLiterals` only for a `phrase` literal), `cited` and grounded `equals` text do not NFC.
+// the `cited` presence decide with `edges`, without an import cycle. Which FORM it is fed is the caller's: phrase checks lower and
+// NFC (`foldCarry`); `cited`, and grounding of `equals` text and number words, compare characters as stored (no NFC).
 
 const CARRY_WORD_CP = /^[\p{L}\p{M}\p{Nd}]$/u; // ONE code point at a time: a fixed class, never built from input
 const isAsciiWord = (c) => (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57); // the ASCII members of [\p{L}\p{M}\p{Nd}]
