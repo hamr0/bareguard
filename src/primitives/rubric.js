@@ -1439,7 +1439,7 @@ const RULES = {
   minWords: { fields: { field: FIELD, value: COUNT, strict: STRICT }, run: runCountRule((t) => countWords(t, false), "at-least", (n, v) => n < v) },
   maxLines: { fields: { field: FIELD, value: COUNT }, run: runCountRule(countNonEmptyLines, "at-most", (n, v) => n > v) },
   listItems: { fields: { field: FIELD, value: COUNT }, run: runListItems },
-  maxListItems: { fields: { field: FIELD, value: COUNT_FROM_ZERO }, run: runCountRule(countOuterListItems, "at-most", (n, v) => n > v), example: { check: { id: "bullets", rule: "maxListItems", field: "text", value: 2 }, output: { text: "Jobs:\n- Prune the tree\n  - before the frost\n- Fix the tap" } } },
+  maxListItems: { fields: { field: FIELD, value: COUNT_FROM_ZERO }, run: runCountRule(countOuterListItems, "at-most", (n, v) => n > v), example: { check: { id: "bullets", rule: "maxListItems", field: "text", value: 2 }, output: { text: "Jobs:\n- Prune the tree\n  - before the frost\n- Fix the tap" } }, note: "counts outer list items only; a text with no list counts 0 and is green, so pair it with minListItems 1 when a list is required" },
   minListItems: { fields: { field: FIELD, value: COUNT }, run: runCountRule(countOuterListItems, "at-least", (n, v) => n < v), example: { check: { id: "bullets", rule: "minListItems", field: "text", value: 2 }, output: { text: "Jobs:\n- Prune the tree\n- Fix the tap\n- Turn the compost" } } },
   maxParagraphs: { fields: { field: FIELD, value: COUNT }, run: runMaxParagraphs },
   maxLineWords: { fields: { field: FIELD, value: COUNT }, run: runMaxLineWords },
@@ -1621,7 +1621,7 @@ export function describeRule(rule) {
   const ops = r.ops
     ? `; op is one of: ${Object.entries(r.ops).map(([op, d]) => `${op} (needs ${d.requires.join(", ") || "nothing more"}${d.allows.length ? `; may add ${d.allows.join(", ")}` : ""}${d.claim ? `; claim ${d.claim}` : ""}: ${d.summary})`).join("; ")}`
     : "";
-  return `${rule}({ id, ${fields.join(", ")} })${one}${ops}`;
+  return `${rule}({ id, ${fields.join(", ")} })${one}${ops}${r.note ? `; ${r.note}` : ""}`;
 }
 
 /**
