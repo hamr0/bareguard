@@ -322,7 +322,8 @@ const FILL = { // one value per field name; a field not here is left out when op
   dateFormats: [{ column: "Date", format: "YYYY-MM-DD" }], columns: ["Val"], cell: { column: "Date", row: 2 }, from: { column: "Date", row: 2 }, to: { column: "Date", row: 3 }, exceptKeys: ["1"],
 };
 // Every numeric cmp, written out here: a list read from the module would shrink along with the bug it should catch.
-const WHERES = ["gt", "gte", "lt", "lte", "eq", "between"].map((cmp) => [{ column: "Where", cmp, ...(cmp === "between" ? { lo: 1, hi: 40 } : { value: 1 }) }]);
+// Each value matches at least one row of DATA (Where is 10, 20, 30): with no matching row the column under test is never read.
+const WHERES = [["gt", { value: 1 }], ["gte", { value: 1 }], ["lt", { value: 40 }], ["lte", { value: 40 }], ["eq", { value: 10 }], ["between", { lo: 1, hi: 40 }]].map(([cmp, operands]) => [{ column: "Where", cmp, ...operands }]);
 // An op that requires dateFormats reads `column` as a date: it gets the Date column, and no single `cell` (daysSince refuses `where` next to one).
 const DATE_OP_FILL = { column: "Date", cell: undefined };
 const SKIP_OPT = new Set(["range"]); // range only narrows the rows, not which cells are read as numbers
