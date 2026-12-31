@@ -481,7 +481,7 @@ Caps: at most 64 nodes and depth 8 (the root is depth 1; every object node count
 - THREE-VALUED. A blank or unreadable cell, or a divide by zero (a zero divisor, whatever the other side is), makes a comparison UNKNOWN. `not(unknown)` is unknown; `and` / `or` are Kleene (false AND unknown = false, true OR unknown = true). `isEmpty` is never unknown; `equals` and `containsPhrase` on a blank cell are unknown. A row matches only when the tree is TRUE.
 - An `{ agg }` leaf over no values: `sum` and `count` are 0; `average`, `min`, `max` are UNKNOWN (a blank cause). An unreadable cell in the aggregate column makes the leaf UNKNOWN (an unreadable cause). `min` / `max` are numbers only.
 - The top-level `aggregate`: `sum` and `count` over no rows are 0; `average`, `min`, `max` over no values are red `no-values`; an unreadable cell in the column, on a matching row, is red `unreadable-cell` (as `sum` today). Blank cells are skipped.
-- BAD and deciding is RED; BLANK is quiet. An unreadable cell or a divide by zero is BAD. When it is behind a row's UNKNOWN result it makes the check red, as an unreadable cell in a `where` condition does (§2): `unreadable-cell` (items `row:column`; for an `{ agg }` leaf, the unreadable cells of the aggregated column) and `div-zero` (items = row numbers, the `rowMath` word). This holds for every claim, with or without `aggregate`, and for `formulaAll`. A BAD value in a branch the other side decides (`or(true, bad)`, `and(false, bad)`) is harmless. A blank is never listed.
+- BAD and deciding is RED; BLANK is quiet. An unreadable cell or a divide by zero is BAD. When it is behind a row's UNKNOWN result it makes the check red, as an unreadable cell in a `where` condition does (§2): `unreadable-cell` (items `row:column`; for an `{ agg }` leaf, the unreadable cells of the aggregated column) and `div-zero` (items = row numbers, the `rowMath` word). This holds for every claim, with or without `aggregate`, and for `formulaAll`. A BAD value in a branch the other side decides (`or(true, bad)`, `and(false, bad)`) is harmless. A blank is never listed. The one opt-in exception is §15.
 - `formula`: an unknown row does not match; it is reported in the marks (14.4). A row unknown only because of blanks is not red.
 - `formulaAll`: a FALSE row is red. An UNKNOWN row is red unless `allowEmpty: true` AND every cause of the unknown is a blank cell (or an aggregate with no values); an unreadable cell or a divide by zero among the causes is always red. A row that is TRUE is green. `formula-failed` lists every failing row; `unreadable-cell` / `div-zero` say why for the BAD ones.
 - `stopped` as today: table missing or invalid, sha mismatch, a check invalid at run time.
@@ -500,3 +500,44 @@ Caps: at most 64 nodes and depth 8 (the root is depth 1; every object node count
 ### 14.6 SemVer surface (0.45.0)
 
 The ops `cells.formula` and `table.formulaAll`; the check fields `where` (tree form), `aggregate`, `percentColumns`, `lang` and their keys; the node shapes and `op` names of 14.2; the caps (64, 8, 2-16, 400 digits, 50 `percentColumns`); the unknown rules of 14.3; the work limit of 5,000,000 units; the gap kinds `formula-failed` and `formula-too-large`; `full.matches` and its keys; `formulaRows` and its result shape; the third argument of `groundedLiterals` and the missing kinds `percent` and `text`; the `checkSchema` argument `formula` and the `$defs` form it emits.
+
+## 15. Leaving out a row with an unreadable cell (RULED #95, 2026-12-31; unreleased, no version picked)
+
+Ruling #95 (rubric-prd.md §12), hamr; requested by bareloop as BG-7. One `#N/A` among 100 rows made a list check red `unreadable-cell`. A check may now sign that such a row is left out of the expected rows and named. The danger to keep out: an unreadable cell is also the only warning that the signed FORMAT is wrong (a DD/MM sheet signed MM/DD: `25/12/2026` is unreadable while `03/12/2026` reads wrong), so only cells that cannot be a number or a date in another format may be left out. A check without the field has the same verdict, gaps, `full`, `formulaRows` result and `rubricSha` as in 0.45.0.
+
+### 15.1 The field
+
+`unreadable: "skip"`, optional, on `cells` `formula` only. The person consents to it; the caller sets it, a drafter does not (`rubricVocabulary` lists it, `checkSchema` never offers it, with or without `formula: true`). `createRubric` refuses, with `e.path` at `unreadable`: any other value; the field beside `aggregate` (a left-out row would change the value); the field when an `{ agg }` leaf is anywhere in `where` (it reads the whole column). On every other op, `formulaAll` included, it is "is not a recognised field".
+
+### 15.2 Which rows are left out
+
+A row is SKIPPED when all of these hold:
+
+1. the tree is undecided on it;
+2. at least one deciding cause is an unreadable cell;
+3. every deciding unreadable cell is skippable: it holds no digit of any script (`\p{N}`, so `½` and Arabic digits count), or is exactly `#DIV/0!` after trimming. There is no word list: `#N/A`, `n/a`, `TBD`, `-`, `#VALUE!` are skippable; `25/12/2026`, `1.250,50`, `USD 5`, `(500)`, `12%`, `2026-12-01 10:00` are not;
+4. no divide by zero is among the deciding causes;
+5. every column of those cells has at least one cell in the rows in `range` that reads as its number (in its `decimals` style) or date (in its `dateFormats`).
+
+A blank among the causes does not stop a skip. A row that fails any of 2 to 5 is as before: ALL its deciding unreadable cells and divide-by-zero are listed, red `unreadable-cell` / `div-zero`.
+
+### 15.3 Claim and results
+
+A skipped row does not match: a claim naming it is red `rows-extra`, leaving it out is green. It stays in `unknown`.
+
+Only when the check signs the field:
+
+- `formulaRows` returns `skipped: [{ row, column, kind: "unreadable" }]`, the item shape of `bad` and in its order (row, then column as in the table), `[]` when none. A skipped cell is not in `bad`.
+- that check's `full.matches` entry has the same `skipped` list, under the shared 100,000-entry cap of 14.4, with `skippedTotal` when cut.
+
+Never in `gaps`, the audit line or the humanChannel ask; never cell text. BLANK cells are not in `skipped`: the rows left undecided by blanks alone are those in `unknown` that no `skipped` item names.
+
+### 15.4 Known limits
+
+- Only cells read as a number or a date count. An error text in a text test is DECIDED, as before: `not(containsPhrase(Status, "cancelled"))` matches a row holding `#N/A`, and `isEmpty` says it is not empty, so `skipped` does not name it.
+- Words that mean a number ("two thousand"), or `-` used for zero, hold no digit: they are skipped and named. The caller must show the skipped cells to the person.
+
+### 15.5 SemVer surface (unreleased)
+
+The check field `unreadable` and its value `"skip"`; the skippable rule of 15.2; `skipped` on `formulaRows` and `full.matches`; `skippedTotal`.
+

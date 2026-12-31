@@ -44,7 +44,7 @@ function colPaths(check) {
 // ---- 11.1 columnAt and cmps -----------------------------------------------------------------------------------
 
 // every string-ish field that is NOT a column: a VALUE or a name (the explicit decision list: a new field must be added to one side or the other)
-const NOT_A_COLUMN = new Set(["table", "claim", "before", "after", "op", "range", "tolerance", "allowEmpty", "needle", "keyValue", "valueKind", "n", "order", "ties", "fn", "bands", "asOf", "exceptKeys", "lang"]);
+const NOT_A_COLUMN = new Set(["table", "claim", "before", "after", "op", "range", "tolerance", "allowEmpty", "needle", "keyValue", "valueKind", "n", "order", "ties", "fn", "bands", "asOf", "exceptKeys", "lang", "unreadable"]);
 
 test("columnAt: every marked field is documented, and every FIELD_DOCS field is marked or on the explicit not-a-column list", () => {
   for (const k of Object.keys(COLUMN_FIELDS)) assert.ok(Object.hasOwn(FIELD_DOCS, k), `${k} is marked but undocumented`);
@@ -328,6 +328,7 @@ test("checkSchema: every vocabulary field of the rules is a property; column enu
     const want = new Set(["id", "rule"]);
     for (const r of rules) for (const k of Object.keys(V.rules[r].fields)) want.add(k);
     for (const k of ["aggregate", "percentColumns", "lang"]) want.delete(k); // formula only (`formula: true`, rubric-formula.test.js)
+    want.delete("unreadable"); // never offered to a drafter (RULED #95)
     assert.deepEqual(new Set(Object.keys(s.properties)), want, rules.join("+"));
     assert.deepEqual(s.properties.table.enum, ["t"]);
     assert.deepEqual(s.properties.rule.enum, rules);
