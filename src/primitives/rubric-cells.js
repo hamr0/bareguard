@@ -1081,8 +1081,11 @@ function formulaWork(plan, scope, idx) {
   return Math.ceil(work);
 }
 
+/** The column of a "row:column" cell: split at the FIRST colon, since a header name may hold one. */
+const columnOf = (cell) => cell.slice(cell.indexOf(":") + 1);
+
 /** A "row:column" cell as the { row, column, kind } item `formulaRows` (`bad`, `skipped`) and `full.matches` (`skipped`) hand out. */
-const unreadableItem = (cell) => ({ row: +cell.slice(0, cell.indexOf(":")), column: cell.slice(cell.indexOf(":") + 1), kind: /** @type {const} */ ("unreadable") });
+const unreadableItem = (cell) => ({ row: parseInt(cell, 10), column: columnOf(cell), kind: /** @type {const} */ ("unreadable") });
 
 /** RULED #95: a cell that cannot be a number or a date in another format (no digit at all), or a spreadsheet's divide error. */
 const skippableCell = (s) => !/\p{N}/u.test(s) || s.trim() === "#DIV/0!";
@@ -1135,7 +1138,6 @@ function runFormula(t, plan) {
   });
   const skip = plan.unreadable === "skip";
   const skippable = perCell(skippableCell);
-  const columnOf = (cell) => cell.slice(cell.indexOf(":") + 1);
   const held = []; // RULED #95: per row, the cells that may be left out; decided after the loop, when `reads` is complete
   const env = {
     bad: /** @type {any[]} */ ([]), // this row's BAD sources: "row:column", a row number (divide by zero), or an { agg } leaf's cell list
@@ -1204,11 +1206,11 @@ function runFormula(t, plan) {
     const into = cells.every((cell) => reads.has(columnOf(cell))) ? skipped : badCells;
     for (const cell of cells) into.add(cell);
   }
-  const at = (cell) => {
-    const colon = cell.indexOf(":");
-    return [+cell.slice(0, colon), /** @type {number} */ (idx.get(cell.slice(colon + 1)))];
-  };
-  const inTableOrder = (cells) => [...cells].sort((x, y) => at(x)[0] - at(y)[0] || at(x)[1] - at(y)[1]);
+  const inTableOrder = (cells) => [...cells].sort((x, y) => {
+    const a = unreadableItem(x);
+    const b = unreadableItem(y);
+    return a.row - b.row || /** @type {number} */ (idx.get(a.column)) - /** @type {number} */ (idx.get(b.column));
+  });
   return { rows, unknown, failed, agg, badCells: inTableOrder(badCells), divRows: [...divRows].sort((x, y) => x - y), skipped: skip ? inTableOrder(skipped).map(unreadableItem) : undefined };
 }
 

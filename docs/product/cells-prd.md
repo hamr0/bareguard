@@ -489,7 +489,7 @@ Caps: at most 64 nodes and depth 8 (the root is depth 1; every object node count
 
 ### 14.4 Marks
 
-`StepResult.full.matches = [{ check, rows: [...], unknown: [...], rowsTotal?, unknownTotal? }]`, one entry per formula check that evaluated (`rows` = rows where the tree is TRUE, or every row in range with no `where`; `unknown` = rows where it is unknown), present on green and red, absent when there is none. At most 100,000 row numbers over the whole call; a cut list carries `rowsTotal` / `unknownTotal`. Never in `gaps`, the audit or the humanChannel; never cell text.
+`StepResult.full.matches = [{ check, rows: [...], unknown: [...], rowsTotal?, unknownTotal? }]`, one entry per formula check that evaluated (`rows` = rows where the tree is TRUE, or every row in range with no `where`; `unknown` = rows where it is unknown), present on green and red, absent when there is none. At most 100,000 row numbers over the whole call; a cut list carries `rowsTotal` / `unknownTotal` (the `skipped` cells of 15.3 are counted apart). Never in `gaps`, the audit or the humanChannel; never cell text.
 
 ### 14.5 Helpers
 
@@ -528,14 +528,15 @@ A skipped row does not match: a claim naming it is red `rows-extra`, leaving it 
 Only when the check signs the field:
 
 - `formulaRows` returns `skipped: [{ row, column, kind: "unreadable" }]`, the item shape of `bad` and in its order (row, then column as in the table), `[]` when none. A skipped cell is not in `bad`.
-- that check's `full.matches` entry has the same `skipped` list, under the shared 100,000-entry cap of 14.4, with `skippedTotal` when cut.
+- that check's `full.matches` entry has the same `skipped` list, at most 100,000 cells over the call, counted apart from the 100,000 row numbers of 14.4, with `skippedTotal` when cut.
 
-Never in `gaps`, the audit line or the humanChannel ask; never cell text. BLANK cells are not in `skipped`: the rows left undecided by blanks alone are those in `unknown` that no `skipped` item names.
+Never in `gaps`, the audit line or the humanChannel ask; never cell text. BLANK cells are not in `skipped`. With this field, a row in `unknown` that is named by neither `skipped` nor `bad` of `formulaRows` was left undecided by blank cells alone (no unreadable cell or divide by zero decided it). `full.matches` has no `bad`, so use `formulaRows` to tell these rows apart.
 
 ### 15.4 Known limits
 
 - Only cells read as a number or a date count. An error text in a text test is DECIDED, as before: `not(containsPhrase(Status, "cancelled"))` matches a row holding `#N/A`, and `isEmpty` says it is not empty, so `skipped` does not name it.
 - Words that mean a number ("two thousand"), or `-` used for zero, hold no digit: they are skipped and named. The caller must show the skipped cells to the person.
+- Skipping can remove the only red on a sheet whose signed format is wrong but whose other cells all still read. `1.250` / `#N/A` / `1500`, rule `> 1000`, no `decimals`: `1.250` reads as 1.25, the `#N/A` row is skipped, and a claim of the `1500` row alone is green; without the field the `#N/A` row made it red. The same holds for a date column signed in the wrong day/month order when no day is above 12. The misread itself is not new (`1.250` / `1500` alone is green the same way), so the caller must sign the right `decimals` / `dateFormats`.
 
 ### 15.5 SemVer surface (unreleased)
 

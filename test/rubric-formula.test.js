@@ -1145,15 +1145,23 @@ test("unreadable skip: the claim is judged on the rows left; full.matches agrees
   }
 });
 
-test("unreadable skip: skipped shares the 100,000 cap of full.matches, with skippedTotal", async () => {
-  const t = mk(["A"], Array.from({ length: 60_000 }, (_, i) => [i % 2 === 0 ? "1" : "TBD"]));
-  const rubric = createRubric(spec([SK(gt("A", 0)), { ...SK(gt("A", 0)), id: "g" }], t));
-  const rows = Array.from({ length: 30_000 }, (_, i) => 2 + i * 2);
-  const [first, second] = (await checkStep(rubric, "cp", { answer: { rows } }, { tables: { t } })).full.matches;
-  assert.deepEqual([first.rows.length, first.unknown.length, first.skipped.length], [30_000, 30_000, 30_000]);
-  assert.equal("skippedTotal" in first, false);
-  assert.deepEqual([second.rows.length, second.unknown.length, second.skipped.length], [10_000, 0, 0]);
-  assert.deepEqual([second.rowsTotal, second.unknownTotal, second.skippedTotal], [30_000, 30_000, 30_000]);
+test("unreadable skip: skipped has its own 100,000 room in full.matches, apart from rows and unknown", async () => {
+  const both = (t, rows) => checkStep(createRubric(spec([SK(gt("A", 0)), { ...SK(gt("A", 0)), id: "g" }], t)), "cp", { answer: { rows } }, { tables: { t } });
+  const sizes = (m) => [m.rows.length, m.rowsTotal, m.unknown.length, m.unknownTotal, m.skipped.length, m.skippedTotal];
+
+  // 100,001 rows, 101 TBD: rows and unknown fill their room, and the first check fills it for the second
+  const t = mk(["A"], Array.from({ length: 100_001 }, (_, i) => [i % 1000 === 0 ? "TBD" : "1"]));
+  const readable = Array.from({ length: 100_001 }, (_, i) => i).filter((i) => i % 1000 !== 0).map((i) => i + 2);
+  const [first, second] = (await both(t, readable)).full.matches;
+  assert.deepEqual(sizes(first), [99_900, undefined, 100, 101, 101, undefined]);
+  assert.deepEqual(sizes(second), [0, 99_900, 0, 101, 101, undefined]);
+
+  // 120,000 skipped cells over the call are cut at 100,000
+  const u = mk(["A"], Array.from({ length: 120_000 }, (_, i) => [i % 2 === 0 ? "1" : "TBD"]));
+  const odd = Array.from({ length: 60_000 }, (_, i) => 2 + i * 2);
+  const [a, b] = (await both(u, odd)).full.matches;
+  assert.deepEqual(sizes(a), [60_000, undefined, 40_000, 60_000, 60_000, undefined]);
+  assert.deepEqual(sizes(b), [0, 60_000, 0, 60_000, 40_000, 60_000]);
 });
 
 test("unreadable off: the check without the field gives the 0.45.0 result and rubricSha, with no skipped key", async () => {
