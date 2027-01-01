@@ -3,6 +3,33 @@
 All notable changes to bareguard are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
 
+## [0.46.0] - 2027-01-01
+
+### Added
+
+- **`unreadable: "skip"` on `cells` op `formula` (ruling #95, cells-prd §15).** An opt-in check field, so that one `#N/A` no longer turns a whole list red. A row the tree cannot decide is left out of the expected rows and named when all of this holds: every unreadable cell that decides it has no digit or is exactly `#DIV/0!` (trimmed), each of those cells' columns reads somewhere in the rows in `range`, and no divide by zero is among the causes. Any other unreadable cell is still red `unreadable-cell`, and a divide by zero is still red `div-zero`.
+- **A claim naming a skipped row is red `rows-extra`.**
+- **Refusals at `createRubric`:** the field is refused with `aggregate`, with an `{ agg }` leaf, with any value other than `"skip"`, and on every other op.
+- **`skipped: [{ row, column, kind: "unreadable" }]`** in `formulaRows` and `StepResult.full.matches`, only for a check that signs the field; never cell text. In `full.matches` it has its own room of 100,000 cells over the call, apart from the row numbers, with `skippedTotal` when cut.
+- `checkSchema` never offers the field. `rubricVocabulary` lists it, so a consumer that drafts checks from the vocabulary must refuse it in a draft and set it only with the person's consent.
+
+A check without the field is unchanged. No `rubricSha` changes.
+
+### Changed
+
+- Dev-only lockfile bump: `semver` 7.8.6 (GHSA-rfgr-cjwv-66j6).
+
+### Known limits
+
+- An error text in a text test is decided, not skipped: `not(containsPhrase(col, "cancelled"))` matches a `#N/A` cell, and `skipped` does not name it.
+- Number words ("two thousand") and `-` used for zero hold no digit, so they are skipped and named. Show the skipped cells to the person.
+- On a sheet whose format is signed wrong but still reads, skipping can remove the only red: with `1.250` / `#N/A` / `1500`, the rule `> 1000` and no `decimals`, a claim of the `1500` row alone is green. Sign the right `decimals` / `dateFormats`.
+- A skip check that names one column many times, over tens of thousands of unreadable rows, uses more memory and time than the same check without the field.
+
+### Docs
+
+- The `formulaRows` docs now say that a check with no `id` is accepted (behaviour unchanged).
+
 ## [0.45.0] - 2026-12-29
 
 **Upgrade note:** `rubricVocabulary` now lists the ops `formula` and `formulaAll`, while `checkSchema` offers them only with `formula: true`. A consumer that builds an AI prompt from the vocabulary, or accepts ops from it, will offer or accept formula checks after a plain upgrade. Read the allowed ops from the `op` enum of `checkSchema`. Some existing verdicts can also change (see Changed).

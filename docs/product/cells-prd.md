@@ -1,12 +1,12 @@
 ---
 type: product
-title: "cells — a signed rubric check computed over caller-given table rows (released in 0.26.0; §14 released in 0.45.0; §15 unreleased)"
-status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) released in 0.44.0; §14 (ruling #93) released in 0.45.0; §15 (ruling #95) unreleased
+title: "cells — a signed rubric check computed over caller-given table rows (released in 0.26.0; §14 released in 0.45.0; §15 released in 0.46.0)"
+status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) released in 0.44.0; §14 (ruling #93) released in 0.45.0; §15 (ruling #95) released in 0.46.0
 ---
 
 # cells — spec
 
-Status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) released in 0.44.0; §14 (ruling #93) released in 0.45.0; §15 (ruling #95) unreleased, no version picked. POC done (2026-10-22), defaults ruled, build details settled in §10.
+Status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) released in 0.44.0; §14 (ruling #93) released in 0.45.0; §15 (ruling #95) released in 0.46.0. POC done (2026-10-22), defaults ruled, build details settled in §10.
 Parent spec: [rubric-prd.md](rubric-prd.md) (laws §2, vocabulary §4). Ruling: #67 in rubric-prd.md §12.
 
 ## 0. In one paragraph
@@ -501,7 +501,7 @@ Caps: at most 64 nodes and depth 8 (the root is depth 1; every object node count
 
 The ops `cells.formula` and `table.formulaAll`; the check fields `where` (tree form), `aggregate`, `percentColumns`, `lang` and their keys; the node shapes and `op` names of 14.2; the caps (64, 8, 2-16, 400 digits, 50 `percentColumns`); the unknown rules of 14.3; the work limit of 5,000,000 units; the gap kinds `formula-failed` and `formula-too-large`; `full.matches` and its keys; `formulaRows` and its result shape; the third argument of `groundedLiterals` and the missing kinds `percent` and `text`; the `checkSchema` argument `formula` and the `$defs` form it emits.
 
-## 15. Leaving out a row with an unreadable cell (RULED #95, 2026-12-31; unreleased, no version picked)
+## 15. Leaving out a row with an unreadable cell (RULED #95, 2026-12-31; released in 0.46.0)
 
 Ruling #95 (rubric-prd.md §12), hamr; requested by bareloop as BG-7. One `#N/A` among 100 rows made a list check red `unreadable-cell`. A check may now sign that such a row is left out of the expected rows and named. The danger to keep out: an unreadable cell is also the only warning that the signed FORMAT is wrong (a DD/MM sheet signed MM/DD: `25/12/2026` is unreadable while `03/12/2026` reads wrong), so only cells that cannot be a number or a date in another format may be left out. A check without the field has the same verdict, gaps, `full`, `formulaRows` result and `rubricSha` as in 0.45.0.
 
@@ -538,7 +538,7 @@ Never in `gaps`, the audit line or the humanChannel ask; never cell text. BLANK 
 - Words that mean a number ("two thousand"), or `-` used for zero, hold no digit: they are skipped and named. The caller must show the skipped cells to the person.
 - Skipping can remove the only red on a sheet whose signed format is wrong but whose other cells all still read. `1.250` / `#N/A` / `1500`, rule `> 1000`, no `decimals`: `1.250` reads as 1.25, the `#N/A` row is skipped, and a claim of the `1500` row alone is green; without the field the `#N/A` row made it red. The same holds for a date column signed in the wrong day/month order when no day is above 12. The misread itself is not new (`1.250` / `1500` alone is green the same way), so the caller must sign the right `decimals` / `dateFormats`.
 
-### 15.5 SemVer surface (unreleased)
+### 15.5 SemVer surface (0.46.0)
 
 The check field `unreadable` and its value `"skip"`; the skippable rule of 15.2; `skipped` on `formulaRows` and `full.matches`; `skippedTotal`.
 
