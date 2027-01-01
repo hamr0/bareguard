@@ -42,12 +42,12 @@ function checkAggParts(node, key, path, fail, dates, use) {
 /**
  * Type-check a signed `where` tree and `aggregate`; `fail(path, message)` throws. A column is a DATE column when the check signs a
  * `dateFormats` entry for it, else a number column. Returns the columns the check reads: `all`, as `number`, as `date`, and the
- * `percentColumns` entries used.
+ * `percentColumns` entries used; and `agg`: whether the tree holds an `{ agg }` leaf.
  * @param {any} where @param {any} aggregate @param {Set<string>} dates @param {Set<string>} percentCols
  * @param {(path: string, message: string) => never} fail
  */
 export function checkFormula(where, aggregate, dates, percentCols, fail) {
-  const use = { all: new Set(), number: new Set(), date: new Set(), percent: new Set() };
+  const use = { all: new Set(), number: new Set(), date: new Set(), percent: new Set(), agg: false };
   let nodes = 0;
 
   if (aggregate !== undefined) {
@@ -102,6 +102,7 @@ export function checkFormula(where, aggregate, dates, percentCols, fail) {
       }
       if (leaf === "agg") {
         checkAggParts(node, "agg", path, fail, dates, use);
+        use.agg = true;
         return "number";
       }
       return fail(path, "a { percent } is allowed only as pct of percentOf, or compared directly with a column listed in percentColumns");

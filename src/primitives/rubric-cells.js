@@ -205,7 +205,7 @@ const OPS = {
     earliest: { req: ["column", "dateFormats"], opt: [R], summary: "the earliest date of column" },
     latest: { req: ["column", "dateFormats"], opt: [R], summary: "the latest date of column" },
     rowCount: { req: [], opt: [R], summary: "every row handed over (blank cells and empty rows included)" },
-    formula: { req: [], opt: [R, "where", "aggregate", "dateFormats", "percentColumns", "tolerance", "lang"], float: true, num: numFormula, summary: "a signed formula tree: the matching rows (claim rows), or one value over them (aggregate; claim value)" },
+    formula: { req: [], opt: [R, "where", "aggregate", "dateFormats", "percentColumns", "tolerance", "lang", "unreadable"], float: true, num: numFormula, summary: "a signed formula tree: the matching rows (claim rows), or one value over them (aggregate; claim value)" },
   },
   table: {
     allNumbers: { req: ["column"], opt: [R, "allowEmpty"], num: numCol, summary: "every cell of column reads as a number (a blank is a violation unless allowEmpty)" },
@@ -330,6 +330,7 @@ export const FIELD_DOCS = {
   aggregate: { type: "aggregate", required: false, description: 'formula: { fn: "count" | "sum" | "average" | "min" | "max", column? } over the rows where `where` is true (all rows in range without `where`). column is required except for count; count without column counts rows, with column its non-blank cells' },
   percentColumns: { type: "percent-column-list", required: false, description: `formula, formulaAll: [{ column, as }] for a column a { percent } node is compared with, as one of ${PERCENT_AS.map((f) => JSON.stringify(f)).join(" | ")} (15% written 0.15 or 15); one entry per column, every entry used` },
   lang: { type: "enum", required: false, enum: [...MONTH_LANGS], description: "formula, formulaAll: the language of dates as the person wrote them, read by groundedLiterals only (absent = ISO YYYY-MM-DD only)" },
+  unreadable: { type: "enum", required: false, enum: ["skip"], description: 'formula: "skip" leaves out, and names in `skipped`, a row the tree cannot decide only because of cells holding no digit (or exactly #DIV/0!) in a column that also reads; absent = such a row is red unreadable-cell. Refused with aggregate or an { agg } leaf. Set by the caller with the person\'s consent, not by a drafter' },
   tolerance: { type: "number", required: false, description: "float ops only: absolute tolerance, finite and >= 0; default 0.005 (plus a 1e-9 relative float-noise slack). Counts, row sets, days and uniqueCount are exact and refuse it" },
   allowEmpty: { type: "boolean", required: false, description: "default false: a blank operand (row math, per-row ops) or a blank cell (allNumbers, allDates) is red; true: a blank operand reads as 0 (row math) or is skipped (per-row ops) or is allowed (shape checks)" },
   needle: { type: "string", required: false, maxLength: MAX_SIGNED, description: "found: the signed value to look for" },
@@ -673,6 +674,11 @@ export function validateSigned(rule, c) {
     if (c.where === undefined && c.aggregate === undefined) throw new Invalid("where", "is required unless aggregate is signed");
     if (c.tolerance !== undefined && (c.aggregate === undefined || c.aggregate?.fn === "count")) throw new Invalid("tolerance", "applies only to the value claim of a sum, average, min or max aggregate (rows and counts are exact)");
     const use = formulaUse(c);
+    if (c.unreadable !== undefined) {
+      if (c.unreadable !== "skip") throw new Invalid("unreadable", 'must be "skip"');
+      if (c.aggregate !== undefined) throw new Invalid("unreadable", "is refused with aggregate: a left-out row would change the value");
+      if (use.agg) throw new Invalid("unreadable", "is refused with an { agg } leaf: it reads the whole column");
+    }
     for (const col of use.date) used.add(col);
     for (const e of c.percentColumns ?? []) {
       if (!use.percent.has(e.column)) throw new Invalid("percentColumns", `has an entry for column ${JSON.stringify(clip(e.column, 60))}, which no { percent } node is compared with`);
@@ -785,7 +791,7 @@ const own = (o, k) => (o !== null && typeof o === "object" && Object.hasOwn(o, k
 // --- run context -------------------------------------------------------------
 
 function mkCtx() {
-  return { gaps: /** @type {any[]} */ ([]), unreadable: new Set(), expected: null, matches: /** @type {{rows: number[], unknown: number[]}|null} */ (null) };
+  return { gaps: /** @type {any[]} */ ([]), unreadable: new Set(), expected: null, matches: /** @type {{rows: number[], unknown: number[], skipped?: object[]}|null} */ (null) };
 }
 const UNREAD_KEEP = 100_000; // unreadable cells remembered per check (the gap shows 20; past this itemsTotal is a floor)
 function unread(ctx, cell) {
@@ -1075,6 +1081,15 @@ function formulaWork(plan, scope, idx) {
   return Math.ceil(work);
 }
 
+/** The column of a "row:column" cell: split at the FIRST colon, since a header name may hold one. */
+const columnOf = (cell) => cell.slice(cell.indexOf(":") + 1);
+
+/** A "row:column" cell as the { row, column, kind } item `formulaRows` (`bad`, `skipped`) and `full.matches` (`skipped`) hand out. */
+const unreadableItem = (cell) => ({ row: +cell.slice(0, cell.indexOf(":")), column: columnOf(cell), kind: /** @type {const} */ ("unreadable") });
+
+/** RULED #95: a cell that cannot be a number or a date in another format (no digit at all), or a spreadsheet's divide error. */
+const skippableCell = (s) => !/\p{N}/u.test(s) || s.trim() === "#DIV/0!";
+
 /**
  * Run a validated formula check over a table snapshot. `rows` = the rows where the tree is TRUE (every row in range without `where`),
  * `unknown` = where it is unknown, `failed` = the rows `formulaAll` reports, `agg` = the top-level aggregate over `rows`.
@@ -1082,6 +1097,8 @@ function formulaWork(plan, scope, idx) {
  * unknown row (a bad value in a branch another side decides is not listed), plus unreadable cells of the top-level aggregate. Any of
  * them makes the check red, as an unreadable cell in a `where` condition does. Blank cells are never listed. Over the work limit it
  * throws `Big` before any math.
+ * With `unreadable: "skip"` (RULED #95) `skipped` holds the cells of the rows left out instead of listed in `badCells`: every deciding
+ * cause is a skippable cell (no divide by zero) in a column where some row in range reads. Not signed = `skipped` undefined.
  */
 function runFormula(t, plan) {
   const idx = new Map();
@@ -1104,16 +1121,24 @@ function runFormula(t, plan) {
       return hit.v;
     };
   };
+  const reads = new Set(); // columns with a cell in range that reads as its number or date (the tree never short-circuits)
   const numberAt = perCell((s, col) => {
     if (isBlank(s)) return BLANK;
     const d = readCellDecimal(s, decOf(plan, col));
-    return d !== null ? ratOfDec(d) : BAD;
+    if (d === null) return BAD;
+    reads.add(col);
+    return ratOfDec(d);
   });
   const dateAt = perCell((s, col) => {
     if (isBlank(s)) return BLANK;
     const d = readCellDate(s, fmtOf(plan, col));
-    return d !== null ? ratOfInt(d) : BAD;
+    if (d === null) return BAD;
+    reads.add(col);
+    return ratOfInt(d);
   });
+  const skip = plan.unreadable === "skip";
+  const skippable = perCell(skippableCell);
+  const held = []; // RULED #95: per row, the cells that may be left out; decided after the loop, when `reads` is complete
   const env = {
     bad: /** @type {any[]} */ ([]), // this row's BAD sources: "row:column", a row number (divide by zero), or an { agg } leaf's cell list
     dates: new Set((plan.dateFormats ?? []).map((e) => e.column)),
@@ -1164,7 +1189,10 @@ function runFormula(t, plan) {
     }
     if (got !== false) {
       unknown.push(r.rowNumber);
-      if (got & BAD) for (const e of env.bad) (typeof e === "number" ? divRows : typeof e === "string" ? badCells : badLists).add(e);
+      if (got & BAD) {
+        if (skip && env.bad.every((e) => typeof e === "string" && skippable(columnOf(e), r))) held.push(env.bad.slice());
+        else for (const e of env.bad) (typeof e === "number" ? divRows : typeof e === "string" ? badCells : badLists).add(e);
+      }
     }
     // allowEmpty excuses a row only when nothing but blanks made it unknown (an unreadable cell or a divide by zero never)
     if (!(got === BLANK && plan.allowEmpty === true)) failed.push(r.rowNumber);
@@ -1173,12 +1201,17 @@ function runFormula(t, plan) {
   const agg = a === undefined ? null : exactAggregate(a.fn, a.column, matched, idx, decOf(plan, a.column));
   if (agg !== null) badLists.add(agg.unreadable);
   for (const list of badLists) for (const cell of list) badCells.add(cell);
-  const at = (cell) => {
-    const colon = cell.indexOf(":");
-    return [+cell.slice(0, colon), /** @type {number} */ (idx.get(cell.slice(colon + 1)))];
-  };
-  const sorted = [...badCells].sort((x, y) => at(x)[0] - at(y)[0] || at(x)[1] - at(y)[1]);
-  return { rows, unknown, failed, agg, badCells: sorted, divRows: [...divRows].sort((x, y) => x - y) };
+  const skipped = new Set();
+  for (const cells of held) {
+    const into = cells.every((cell) => reads.has(columnOf(cell))) ? skipped : badCells;
+    for (const cell of cells) into.add(cell);
+  }
+  const inTableOrder = (cells) => [...cells].sort((x, y) => {
+    const a = unreadableItem(x);
+    const b = unreadableItem(y);
+    return a.row - b.row || /** @type {number} */ (idx.get(a.column)) - /** @type {number} */ (idx.get(b.column));
+  });
+  return { rows, unknown, failed, agg, badCells: inTableOrder(badCells), divRows: [...divRows].sort((x, y) => x - y), skipped: skip ? inTableOrder(skipped).map(unreadableItem) : undefined };
 }
 
 // --- the cells ops ---------------------------------------------------------------------
@@ -1519,7 +1552,7 @@ function runCells(plan, env, ctx) {
     }
     case "formula": {
       const r = runFormula(t, plan);
-      ctx.matches = { rows: r.rows, unknown: r.unknown };
+      ctx.matches = { rows: r.rows, unknown: r.unknown, ...(r.skipped ? { skipped: r.skipped } : {}) };
       for (const cell of r.badCells) unread(ctx, cell);
       if (r.divRows.length) gap(ctx, "div-zero", r.divRows);
       const claim = claimOf(["value", "rows"]);
@@ -1839,7 +1872,7 @@ export function tableShaOf(raw) {
  * The body of `formulaRows` (rubric.js), which hands in `c` already copied by createRubric's own `snapshot`: the ONE gate on a check's
  * shape and depth, so the two cannot accept different trees. Never throws.
  * @param {any} c @param {any} tables @param {any} [inputs]
- * @returns {{ ok: true, rows: number[], unknown: number[], bad: ({row: number, column: string, kind: "unreadable"}|{row: number, kind: "divide-by-zero"})[], value?: number } | { ok: false, kind: "table-invalid"|"sha-mismatch"|"check-invalid"|"formula-too-large" }}
+ * @returns {{ ok: true, rows: number[], unknown: number[], bad: ({row: number, column: string, kind: "unreadable"}|{row: number, kind: "divide-by-zero"})[], skipped?: {row: number, column: string, kind: "unreadable"}[], value?: number } | { ok: false, kind: "table-invalid"|"sha-mismatch"|"check-invalid"|"formula-too-large" }}
  */
 export function formulaRowsOf(c, tables, inputs) {
   try {
@@ -1855,13 +1888,13 @@ export function formulaRowsOf(c, tables, inputs) {
       const want = inputs.find((i) => i.name === c.table)?.sha256;
       if (want !== undefined && canonTableSha(t) !== want) return { ok: false, kind: "sha-mismatch" };
     }
-    const { rows, unknown, agg, badCells, divRows } = runFormula(t, c);
+    const { rows, unknown, agg, badCells, divRows, skipped } = runFormula(t, c);
     const bad = [
-      ...badCells.map((cell) => ({ row: +cell.slice(0, cell.indexOf(":")), column: cell.slice(cell.indexOf(":") + 1), kind: /** @type {const} */ ("unreadable") })),
+      ...badCells.map(unreadableItem),
       ...divRows.map((row) => ({ row, kind: /** @type {const} */ ("divide-by-zero") })),
     ];
     const value = agg === null || agg.value === null || bad.length ? NaN : ratToNumber(agg.value);
-    return { ok: true, rows, unknown, bad, ...(Number.isFinite(value) ? { value } : {}) };
+    return { ok: true, rows, unknown, bad, ...(skipped ? { skipped } : {}), ...(Number.isFinite(value) ? { value } : {}) };
   } catch (e) {
     return { ok: false, kind: e instanceof Big ? "formula-too-large" : "check-invalid" };
   }
@@ -1910,7 +1943,7 @@ export function makeEnv(cache, getTables, readClaimField, signedSha) {
  * @param {"cells"|"table"|"diff"} rule
  * @param {any} check the signed check
  * @param {{ table: (name: string) => any, claim: () => {value?: any, missing?: true, unreadable?: true} }} env `table(name)` returns a snapshot or throws Stop/Big; `claim()` reads the claim field
- * @returns {{ stopped: {kind: string, detail: string, sha?: boolean}|null, gaps: object[], expected: object|null, matches?: {rows: number[], unknown: number[]} }}
+ * @returns {{ stopped: {kind: string, detail: string, sha?: boolean}|null, gaps: object[], expected: object|null, matches?: {rows: number[], unknown: number[], skipped?: object[]} }}
  */
 export function evaluate(rule, check, env) {
   const ctx = mkCtx();

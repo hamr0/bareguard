@@ -365,6 +365,7 @@ function formulaDefs(columns) {
 // what checkSchema leaves out unless `formula: true` (RULED #93): without it the output is exactly the 0.44.0 schema
 const FORMULA_OPS = ["formula", "formulaAll"];
 const FORMULA_FIELDS = ["aggregate", "percentColumns", "lang"];
+const CALLER_FIELDS = ["unreadable"]; // never offered to a drafter (RULED #95): the caller sets it with the person's consent
 
 /** The vocabulary field -> JSON schema mapping (cells-prd.md §11.4). `ctx` carries the enums; an unknown type THROWS so a new one cannot be dropped silently. */
 function fieldSchema(name, d, ctx) {
@@ -454,7 +455,7 @@ function stringArray(v, what) {
  * @when Reach for this when an AI must draft a `cells` or `table` check as structured output: it gives the exact schema for one check, so a column it names is one of the real headers and a table is one of the real tables, instead of you hand-writing (and drifting from) the field list. Build one schema per table, wrap it in your own array, and still run `createRubric` and `checkTables` on the result: a schema cannot say which fields an op requires. Pass `formula: true` when the drafter may also write a signed formula tree (ops `formula` / `formulaAll`); it needs a provider that accepts `$defs` / `$ref` recursion.
  * @category rubric
  * @signature checkSchema(args: { rules: string[], columns: string[], tables: string[], formula?: boolean }) => object | null
- * @fails Throws a TypeError only for caller misuse: `args` not an object, `rules` empty or holding anything but "cells" / "table", `columns` or `tables` not an array of strings, `formula` given and not a boolean. Without `formula` (or `false`) the schema offers no formula op or field and uses no `$defs` / `$ref`. With `formula: true` the op enum adds `formula` / `formulaAll`, `where` becomes `anyOf` the condition list or one node, `aggregate`, `percentColumns` and `lang` are offered, and the tree is `$defs` / `$ref` (it cannot say types, depth or node count: `createRubric` checks those). Returns null when `columns` or `tables` is empty (an empty enum cannot be built). Header strings of any shape (empty, "__proto__", very long) become plain enum data. A fresh object each call with a stable key order.
+ * @fails Throws a TypeError only for caller misuse: `args` not an object, `rules` empty or holding anything but "cells" / "table", `columns` or `tables` not an array of strings, `formula` given and not a boolean. Without `formula` (or `false`) the schema offers no formula op or field and uses no `$defs` / `$ref`. With `formula: true` the op enum adds `formula` / `formulaAll`, `where` becomes `anyOf` the condition list or one node, `aggregate`, `percentColumns` and `lang` are offered, and the tree is `$defs` / `$ref` (it cannot say types, depth or node count: `createRubric` checks those). `unreadable` (op `formula`) is never offered: the caller sets it, not a drafter. Returns null when `columns` or `tables` is empty (an empty enum cannot be built). Header strings of any shape (empty, "__proto__", very long) become plain enum data. A fresh object each call with a stable key order.
  * @example
  * import { checkSchema } from "bareguard";
  * const schema = checkSchema({ rules: ["cells", "table"], columns: ["Id", "Amount"], tables: ["invoices"] });
@@ -491,7 +492,7 @@ export function checkSchema(args) {
   const seenFields = new Set(["id", "rule"]);
   for (const rule of ruleList) {
     for (const [name, d] of Object.entries(vocab[rule].fields)) {
-      if (seenFields.has(name) || (!ctx.formula && FORMULA_FIELDS.includes(name))) continue;
+      if (seenFields.has(name) || CALLER_FIELDS.includes(name) || (!ctx.formula && FORMULA_FIELDS.includes(name))) continue;
       seenFields.add(name);
       if (name === "table") properties.table = { type: "string", enum: tabs, description: d.description };
       else if (name === "claim") properties.claim = { type: "string", minLength: 1, maxLength: d.maxLength, description: d.description };

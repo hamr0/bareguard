@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { Gate, createRubric, checkStep, checkTables, checkSchema, claimSchema, formulaRows, groundedLiterals, renderGaps, rubricSha, runTableChecks, tableSha } from "../src/index.js";
+import { Gate, createRubric, checkStep, checkTables, checkSchema, claimSchema, formulaRows, groundedLiterals, renderGaps, rubricSha, runTableChecks, tableSha, rubricVocabulary } from "../src/index.js";
 import { validate } from "./_json-schema.js";
 import { mk } from "./_cells-helpers.js";
 import { makeTmpDir, cleanup, uniquePaths } from "./_helpers.js";
@@ -1002,4 +1003,212 @@ test("repeated aggregates and unreduced fractions keep their answers: negatives,
   // an unreadable cell inside a repeated aggregate is listed once
   const u = formulaRows(F(several(3, cmp("gt", agg("sum", "A"), num(0)))), { t });
   assert.deepEqual(u.bad, [{ row: 7, column: "A", kind: "unreadable" }]);
+});
+
+// --- unreadable: "skip" (RULED #95, cells-prd §15) ---------------------------------------------------
+
+const SK = (where, extra = {}) => F(where, { unreadable: "skip", ...extra });
+const cellAt = (row, column) => ({ row, column, kind: "unreadable" });
+const ask = (check, t) => formulaRows(check, { t });
+const MMDD = [{ column: "D", format: "MM/DD/YYYY" }];
+
+test("unreadable: every value but \"skip\" is refused at its path, as are aggregate and an { agg } leaf", () => {
+  for (const unreadable of [null, true, false, 1, "", "Skip", "SKIP", " skip", ["skip"], {}]) {
+    refused(F(gt("A", 1), { unreadable }), "unreadable", /must be "skip"/);
+    assert.deepEqual(ask(F(gt("A", 1), { unreadable }), T), { ok: false, kind: "check-invalid" });
+  }
+  for (const where of [gt("A", 1), undefined]) {
+    refused(SK(where, { aggregate: { fn: "count" } }), "unreadable", /refused with aggregate/);
+  }
+  const leaf = { agg: "sum", column: "A" };
+  for (const where of [cmp("gt", col("A"), leaf), cmp("gt", { agg: "count" }, num(1)), and(gt("A", 1), not(cmp("lt", col("A"), pct(5, leaf))))]) {
+    refused(SK(where), "unreadable", /refused with an \{ agg \} leaf/);
+    make(F(where)); // the same tree without the field is fine
+  }
+});
+
+test("unreadable: refused on every other op as an unknown field", () => {
+  const others = [
+    A(gt("A", 1)),
+    { id: "a", rule: "table", table: "t", op: "noEmpty", column: "A" },
+    { id: "c", rule: "cells", table: "t", claim: "answer", op: "count", column: "A" },
+    { id: "c", rule: "cells", table: "t", claim: "answer", op: "rows", where: [{ column: "A", cmp: "notEmpty" }] },
+  ];
+  for (const check of others) {
+    make(check);
+    refused({ ...check, unreadable: "skip" }, "unreadable", /not a recognised field/);
+  }
+  assert.deepEqual(ask({ ...A(gt("A", 1)), unreadable: "skip" }, T), { ok: false, kind: "check-invalid" });
+});
+
+test("unreadable skip: a cell with no digit, or #DIV/0!, is skipped; any other unreadable text stays red", () => {
+  for (const text of ["#N/A", "n/a", "TBD", "-", "#VALUE!", "#REF!", "two thousand", "#DIV/0!", "  #DIV/0!  "]) {
+    const t = mk(["A"], [["5"], [text]]);
+    assert.deepEqual(ask(SK(gt("A", 1)), t), { ok: true, rows: [2], unknown: [3], bad: [], skipped: [cellAt(3, "A")] }, text);
+    assert.deepEqual(ask(F(gt("A", 1)), t), { ok: true, rows: [2], unknown: [3], bad: [cellAt(3, "A")] }, text);
+  }
+  for (const text of ["25/12/2026", "1.250,50", "USD 5", "(500)", "12%", "2026-12-01 10:00", "½", "١٢", "#div/0!", "#DIV/0! 2"]) {
+    const t = mk(["A"], [["5"], [text]]);
+    assert.deepEqual(ask(SK(gt("A", 1)), t), { ok: true, rows: [2], unknown: [3], bad: [cellAt(3, "A")], skipped: [] }, text);
+  }
+  // in a date column: a serial number and a date in another format hold digits
+  const due = SK(cmp("gt", col("D"), { date: "2026-01-01" }), { dateFormats: [DATES[0]] });
+  for (const text of ["46017", "25/12/2026", "2026-12-01 10:00"]) {
+    const t = mk(["D"], [["2026-02-01"], [text]]);
+    assert.deepEqual(ask(due, t), { ok: true, rows: [2], unknown: [3], bad: [cellAt(3, "D")], skipped: [] }, text);
+  }
+});
+
+test("unreadable skip: a DD/MM sheet signed MM/DD stays red, and so do European amounts without decimals", async () => {
+  const dates = mk(["D"], [["03/12/2026"], ["12/03/2026"], ["25/12/2026"]]);
+  const due = SK(cmp("gt", col("D"), { date: "2026-06-01" }), { dateFormats: MMDD });
+  assert.deepEqual(ask(due, dates), { ok: true, rows: [3], unknown: [4], bad: [cellAt(4, "D")], skipped: [] });
+  const r = await run(due, dates, { rows: [3] });
+  assert.equal(r.verdict, "red");
+  assert.deepEqual(kinds(r), ["unreadable-cell"]);
+  const money = mk(["A"], [["1.250"], ["1.250,50"], ["900,00"]]);
+  assert.deepEqual(ask(SK(gt("A", 1000)), money), { ok: true, rows: [], unknown: [3, 4], bad: [cellAt(3, "A"), cellAt(4, "A")], skipped: [] });
+});
+
+test("unreadable skip: the column must read somewhere in the rows in range", () => {
+  const words = mk(["A"], [["TBD"], ["n/a"]]);
+  assert.deepEqual(ask(SK(gt("A", 1)), words), { ok: true, rows: [], unknown: [2, 3], bad: [cellAt(2, "A"), cellAt(3, "A")], skipped: [] });
+  const t = mk(["A"], [["5"], ["TBD"], ["TBD"]]);
+  assert.deepEqual(ask(SK(gt("A", 1), { range: { from: 3, to: 4 } }), t), { ok: true, rows: [], unknown: [3, 4], bad: [cellAt(3, "A"), cellAt(4, "A")], skipped: [] });
+  assert.deepEqual(ask(SK(gt("A", 1), { range: { from: 2, to: 4 } }), t), { ok: true, rows: [2], unknown: [3, 4], bad: [], skipped: [cellAt(3, "A"), cellAt(4, "A")] });
+  const last = mk(["A"], [["TBD"], ["5"]]); // the readable cell comes after the skipped one
+  assert.deepEqual(ask(SK(gt("A", 1)), last), { ok: true, rows: [3], unknown: [2], bad: [], skipped: [cellAt(2, "A")] });
+  const d = mk(["D"], [["TBD"], ["12/03/2026"]]);
+  assert.deepEqual(ask(SK(cmp("gt", col("D"), { date: "2026-06-01" }), { dateFormats: MMDD }), d), { ok: true, rows: [3], unknown: [2], bad: [], skipped: [cellAt(2, "D")] });
+});
+
+test("unreadable skip: every deciding cell must be skippable, in a column that reads; a divide by zero is never skipped", () => {
+  const both = and(gt("B", 0), gt("A", 0));
+  const mixed = mk(["A", "B"], [["1", "1"], ["TBD", "12%"]]);
+  assert.deepEqual(ask(SK(both), mixed), { ok: true, rows: [2], unknown: [3], bad: [cellAt(3, "A"), cellAt(3, "B")], skipped: [] });
+  const half = mk(["A", "B"], [["1", "TBD"], ["TBD", "TBD"]]); // B never reads
+  assert.deepEqual(ask(SK(both), half), { ok: true, rows: [], unknown: [2, 3], bad: [cellAt(2, "B"), cellAt(3, "A"), cellAt(3, "B")], skipped: [] });
+  const two = mk(["A", "B"], [["1", "1"], ["TBD", "n/a"]]); // listed in table order, once, whatever the tree names first or twice
+  assert.deepEqual(ask(SK(and(both, gt("B", 0))), two), { ok: true, rows: [2], unknown: [3], bad: [], skipped: [cellAt(3, "A"), cellAt(3, "B")] });
+  const zero = mk(["A", "B"], [["1", "1"], ["#N/A", "0"]]);
+  assert.deepEqual(ask(SK(cmp("gt", math("divide", col("A"), col("B")), num(0))), zero), {
+    ok: true, rows: [2], unknown: [3], bad: [cellAt(3, "A"), { row: 3, kind: "divide-by-zero" }], skipped: [],
+  });
+});
+
+test("unreadable skip: a blank beside it does not stop the skip; a decided branch and a blank row are not listed", () => {
+  const t = mk(["A", "B"], [["1", "1"], ["#N/A", ""], ["", "1"]]);
+  assert.deepEqual(ask(SK(and(gt("A", 0), gt("B", 0))), t), { ok: true, rows: [2], unknown: [3, 4], bad: [], skipped: [cellAt(3, "A")] });
+  const u = mk(["A", "B"], [["1", "1"], ["#N/A", "1"]]);
+  assert.deepEqual(ask(SK(or(gt("B", 0), gt("A", 0))), u), { ok: true, rows: [2, 3], unknown: [], bad: [], skipped: [] });
+  assert.deepEqual(ask(SK(not(gt("A", 5))), u), { ok: true, rows: [2], unknown: [3], bad: [], skipped: [cellAt(3, "A")] });
+});
+
+test("unreadable skip: decimals \",\" and percentColumns columns", () => {
+  const extra = { decimals: [{ column: "A", decimal: "," }], percentColumns: [{ column: "P", as: "points" }] };
+  const where = and(gt("A", 1000), cmp("gt", col("P"), { percent: 10 }));
+  const t = mk(["A", "P"], [["1.250,50", "15"], ["TBD", "15"], ["1.250,50", "n/a"], ["1,250.50", "15"], ["1.250,50", "12%"]]);
+  assert.deepEqual(ask(SK(where, extra), t), {
+    ok: true, rows: [2], unknown: [3, 4, 5, 6], bad: [cellAt(5, "A"), cellAt(6, "P")], skipped: [cellAt(3, "A"), cellAt(4, "P")],
+  });
+  const wrong = mk(["A", "P"], [["1,250.50", "15"], ["TBD", "15"]]); // under "," column A never reads
+  assert.deepEqual(ask(SK(where, extra), wrong), { ok: true, rows: [], unknown: [2, 3], bad: [cellAt(2, "A"), cellAt(3, "A")], skipped: [] });
+});
+
+test("unreadable skip: the claim is judged on the rows left; full.matches agrees with formulaRows; never in gaps or the audit line", async () => {
+  const t = mk(["A"], [["5"], ["#N/A"], ["0"]]);
+  const check = SK(gt("A", 1));
+  const want = [{ check: "f", rows: [2], unknown: [3], skipped: [cellAt(3, "A")] }];
+  const green = await run(check, t, { rows: [2] });
+  assert.equal(green.verdict, "green");
+  assert.deepEqual(green.full.matches, want);
+  assert.deepEqual(ask(check, t), { ok: true, rows: [2], unknown: [3], bad: [], skipped: want[0].skipped });
+  const named = await run(check, t, { rows: [2, 3] });
+  assert.deepEqual(named.gaps.map((g) => [g.kind, g.items]), [["rows-extra", ["3"]]]);
+  assert.deepEqual(named.full.matches, want);
+  const short = await run(check, t, { rows: [] });
+  assert.deepEqual(short.gaps.map((g) => [g.kind, g.items]), [["rows-missing", ["2"]]]);
+  assert.ok(!JSON.stringify([short.gaps, short.full]).includes("#N/A"), "never cell text");
+
+  const dir = await makeTmpDir();
+  try {
+    const paths = uniquePaths(dir);
+    const gate = new Gate({ audit: { path: paths.auditPath }, runId: paths.runId, rubric: { spec: make(check, t), sha256: rubricSha(spec([check], t)), advanceOn: ["done"] }, tools: { allowlist: ["*"] } });
+    await gate.init();
+    const res = await gate.checkStep("cp", { answer: { rows: [] } }, { tables: { t } });
+    assert.deepEqual(res.full.matches, want);
+    const log = fs.readFileSync(paths.auditPath, "utf8");
+    assert.ok(log.includes("rows-missing"));
+    assert.ok(!log.includes("skipped") && !log.includes("#N/A"), log);
+  } finally {
+    await cleanup(dir);
+  }
+});
+
+test("unreadable skip: skipped has its own 100,000 room in full.matches, apart from rows and unknown", async () => {
+  const both = (t, rows) => checkStep(createRubric(spec([SK(gt("A", 0)), { ...SK(gt("A", 0)), id: "g" }], t)), "cp", { answer: { rows } }, { tables: { t } });
+  const sizes = (m) => [m.rows.length, m.rowsTotal, m.unknown.length, m.unknownTotal, m.skipped.length, m.skippedTotal];
+
+  // 100,001 rows, 101 TBD: rows and unknown fill their room, and the first check fills it for the second
+  const t = mk(["A"], Array.from({ length: 100_001 }, (_, i) => [i % 1000 === 0 ? "TBD" : "1"]));
+  const readable = Array.from({ length: 100_001 }, (_, i) => i).filter((i) => i % 1000 !== 0).map((i) => i + 2);
+  const [first, second] = (await both(t, readable)).full.matches;
+  assert.deepEqual(sizes(first), [99_900, undefined, 100, 101, 101, undefined]);
+  assert.deepEqual(sizes(second), [0, 99_900, 0, 101, 101, undefined]);
+
+  // 120,000 skipped cells over the call are cut at 100,000
+  const u = mk(["A"], Array.from({ length: 120_000 }, (_, i) => [i % 2 === 0 ? "1" : "TBD"]));
+  const odd = Array.from({ length: 60_000 }, (_, i) => 2 + i * 2);
+  const [a, b] = (await both(u, odd)).full.matches;
+  assert.deepEqual(sizes(a), [60_000, undefined, 40_000, 60_000, 60_000, undefined]);
+  assert.deepEqual(sizes(b), [0, 60_000, 0, 60_000, 40_000, 60_000]);
+});
+
+test("unreadable: a row number written with an exponent (1e21) is read whole, in bad and in the gap's order", async () => {
+  const t = { header: ["A"], rows: [{ rowNumber: 2, cells: ["x"] }, { rowNumber: 1e21, cells: ["x"] }] };
+  const check = F(gt("A", 1));
+  assert.deepEqual(ask(check, t), { ok: true, rows: [], unknown: [2, 1e21], bad: [cellAt(2, "A"), cellAt(1e21, "A")] });
+  const r = await run(check, t, { rows: [] });
+  assert.deepEqual(r.gaps.map((g) => [g.kind, g.items]), [["unreadable-cell", ["2:A", "1e+21:A"]]]);
+});
+
+test("unreadable skip: a row number written with an exponent (1e21) is read whole, in skipped and in its order", () => {
+  const t = { header: ["A"], rows: [{ rowNumber: 2, cells: ["x"] }, { rowNumber: 3, cells: ["5"] }, { rowNumber: 1e21, cells: ["x"] }] };
+  assert.deepEqual(ask(SK(gt("A", 1)), t), { ok: true, rows: [3], unknown: [2, 1e21], bad: [], skipped: [cellAt(2, "A"), cellAt(1e21, "A")] });
+});
+
+test("unreadable off: the check without the field gives the 0.45.0 result and rubricSha, with no skipped key", async () => {
+  const t = mk(["A"], [["5"], ["#N/A"]]);
+  const check = F(gt("A", 1));
+  assert.deepEqual(ask(check, t), { ok: true, rows: [2], unknown: [3], bad: [cellAt(3, "A")] });
+  const r = await run(check, t, { rows: [2] });
+  assert.equal(r.verdict, "red");
+  assert.deepEqual(r.gaps.map((g) => [g.kind, g.items]), [["unreadable-cell", ["3:A"]]]);
+  assert.deepEqual(r.full.matches, [{ check: "f", rows: [2], unknown: [3] }]);
+  const pinned = F(gt("A", 10));
+  assert.equal(rubricSha(spec([pinned])), "09c0651fe1d35de021f3901e2627cc67ce458d1e55428d5b76de110839d54262"); // taken from 0.45.0
+});
+
+test("unreadable: the vocabulary lists it, checkSchema never offers it, the other helpers take the check", () => {
+  // sha256 of checkSchema's JSON at 0.45.0: the field adds not one byte, with formula: true included
+  const at045 = [
+    [["cells", "table"], "122363c7e174137daf6cdb797103f9f2700586a3c7efe288f40d724b724eca61"],
+    [["cells"], "b5d5860878a3f88026af8277e92a2c9ba1e3a5124d98b4b3510e42df867d8f6f"],
+    [["table"], "8b9a68c502d506fa9c2f1acacb308f46e74ed10903da8dff4a8699d4c9012b5e"],
+  ];
+  for (const [rules, sha] of at045) {
+    const s = checkSchema({ rules, columns: ["A", "B"], tables: ["t"], formula: true });
+    assert.equal(createHash("sha256").update(JSON.stringify(s)).digest("hex"), sha, rules.join("+"));
+    assert.equal("unreadable" in checkSchema({ rules, columns: ["A"], tables: ["t"] }).properties, false);
+  }
+  const field = rubricVocabulary.rules.cells.fields.unreadable;
+  assert.deepEqual(field.enum, ["skip"]);
+  assert.match(field.description, /person's consent, not by a drafter/);
+  assert.ok(JSON.stringify(rubricVocabulary.rules.cells.ops.formula).includes("unreadable"));
+
+  const t = mk(["A"], [["5"]]);
+  const check = SK(gt("A", 1));
+  assert.deepEqual(checkTables(spec([check], t), { t }), []);
+  assert.deepEqual(claimSchema(check), claimSchema(F(gt("A", 1))));
+  assert.deepEqual(groundedLiterals(check, "more than 1"), { ok: true, missing: [] });
 });
