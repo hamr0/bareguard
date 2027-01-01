@@ -1,12 +1,12 @@
 ---
 type: product
-title: "cells — a signed rubric check computed over caller-given table rows (released in 0.26.0; §14 released in 0.45.0)"
-status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) released in 0.44.0; §14 (ruling #93) released in 0.45.0
+title: "cells — a signed rubric check computed over caller-given table rows (released in 0.26.0; §14 released in 0.45.0; §15 unreleased)"
+status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) released in 0.44.0; §14 (ruling #93) released in 0.45.0; §15 (ruling #95) unreleased
 ---
 
 # cells — spec
 
-Status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) released in 0.44.0; §14 (ruling #93) released in 0.45.0. POC done (2026-10-22), defaults ruled, build details settled in §10.
+Status: released in 0.26.0 (CHANGELOG.md:290); §12 released in 0.43.0; §13 (ruling #92) released in 0.44.0; §14 (ruling #93) released in 0.45.0; §15 (ruling #95) unreleased, no version picked. POC done (2026-10-22), defaults ruled, build details settled in §10.
 Parent spec: [rubric-prd.md](rubric-prd.md) (laws §2, vocabulary §4). Ruling: #67 in rubric-prd.md §12.
 
 ## 0. In one paragraph
@@ -493,7 +493,7 @@ Caps: at most 64 nodes and depth 8 (the root is depth 1; every object node count
 
 ### 14.5 Helpers
 
-- `formulaRows(check, tables, inputs?)`: pure, never throws, the SAME evaluator as the check. `{ ok: true, rows, unknown, bad, value? }`. `bad` is the typed form of the red items: `{ row, column, kind: "unreadable" }` and `{ row, kind: "divide-by-zero" }`. `value` only with an aggregate, omitted when `bad` is not empty or the check would be red `no-values`; `ok` stays true or `{ ok: false, kind: "table-invalid" | "sha-mismatch" | "check-invalid" | "formula-too-large" }`. `inputs` is the spec's `inputs` list: with it, a table that does not hash to its signed sha256 is `sha-mismatch`; without it the hash is not checked. A table over the size caps is `table-invalid`.
+- `formulaRows(check, tables, inputs?)`: pure, never throws, the SAME evaluator as the check. `{ ok: true, rows, unknown, bad, value? }` (plus `skipped` when the check signs `unreadable`, §15.3). `bad` is the typed form of the red items: `{ row, column, kind: "unreadable" }` and `{ row, kind: "divide-by-zero" }`. `value` only with an aggregate, omitted when `bad` is not empty or the check would be red `no-values`; `ok` stays true or `{ ok: false, kind: "table-invalid" | "sha-mismatch" | "check-invalid" | "formula-too-large" }`. `inputs` is the spec's `inputs` list: with it, a table that does not hash to its signed sha256 is `sha-mismatch`; without it the hash is not checked. A table over the size caps is `table-invalid`.
 - `groundedLiterals(check, text, words?)` walks a formula tree. Every `{ num }`, `{ date }`, `{ percent }`, `text` and `phrase` must be in the person's words (text and phrase at word edges ignoring case; kind `"text"`; a phrase is looked for in Unicode NFC, `equals` text and number words as stored, ruling #94). Formula trees only: a number written with `%` grounds only a `{ percent }` leaf, and a `{ percent }` leaf is grounded only by a `%` form (or a word entry). `words` is the CALLER's number words, `[{ word: "half", percent: 50 }, { word: "twice", num: 2 }]`: an entry grounds only in its role (a percent entry only a `{ percent }` leaf, a num entry only a direct argument of `times`), and the word must be in the text at word edges; bareguard keeps no word table. Dates as written ("1 December 2026") ground only when the check signs `lang` (en de fr es it pt nl, the #68 month tables and date forms); a written date's digits are then not bare numbers. Absent `lang` = ISO only. The literals of other checks are read exactly as before. `equals` text GROUNDS ignoring case but MATCHES exactly, so a case mismatch gives `{ rows: [] }`: show the rows to the person.
 - `checkSchema` offers the tree only with the opt-in arg `formula: true`: the ops `formula` / `formulaAll`, their fields, `where` as `anyOf` the condition list or one node, and `$defs` / `$ref` (it cannot express types, depth or node count; `createRubric` checks those). Absent or `false` the output is byte-identical to 0.44.0, so a caller whose provider rejects `$defs` or recursion is unaffected. `rubricVocabulary` lists the two ops either way, so a caller that builds a prompt or accepts ops from the vocabulary must take the op list from the schema's `op` enum.
 
