@@ -1164,6 +1164,19 @@ test("unreadable skip: skipped has its own 100,000 room in full.matches, apart f
   assert.deepEqual(sizes(b), [0, 60_000, 0, 60_000, 40_000, 60_000]);
 });
 
+test("unreadable: a row number written with an exponent (1e21) is read whole, in bad and in the gap's order", async () => {
+  const t = { header: ["A"], rows: [{ rowNumber: 2, cells: ["x"] }, { rowNumber: 1e21, cells: ["x"] }] };
+  const check = F(gt("A", 1));
+  assert.deepEqual(ask(check, t), { ok: true, rows: [], unknown: [2, 1e21], bad: [cellAt(2, "A"), cellAt(1e21, "A")] });
+  const r = await run(check, t, { rows: [] });
+  assert.deepEqual(r.gaps.map((g) => [g.kind, g.items]), [["unreadable-cell", ["2:A", "1e+21:A"]]]);
+});
+
+test("unreadable skip: a row number written with an exponent (1e21) is read whole, in skipped and in its order", () => {
+  const t = { header: ["A"], rows: [{ rowNumber: 2, cells: ["x"] }, { rowNumber: 3, cells: ["5"] }, { rowNumber: 1e21, cells: ["x"] }] };
+  assert.deepEqual(ask(SK(gt("A", 1)), t), { ok: true, rows: [3], unknown: [2, 1e21], bad: [], skipped: [cellAt(2, "A"), cellAt(1e21, "A")] });
+});
+
 test("unreadable off: the check without the field gives the 0.45.0 result and rubricSha, with no skipped key", async () => {
   const t = mk(["A"], [["5"], ["#N/A"]]);
   const check = F(gt("A", 1));

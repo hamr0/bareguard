@@ -1085,7 +1085,7 @@ function formulaWork(plan, scope, idx) {
 const columnOf = (cell) => cell.slice(cell.indexOf(":") + 1);
 
 /** A "row:column" cell as the { row, column, kind } item `formulaRows` (`bad`, `skipped`) and `full.matches` (`skipped`) hand out. */
-const unreadableItem = (cell) => ({ row: parseInt(cell, 10), column: columnOf(cell), kind: /** @type {const} */ ("unreadable") });
+const unreadableItem = (cell) => ({ row: +cell.slice(0, cell.indexOf(":")), column: columnOf(cell), kind: /** @type {const} */ ("unreadable") });
 
 /** RULED #95: a cell that cannot be a number or a date in another format (no digit at all), or a spreadsheet's divide error. */
 const skippableCell = (s) => !/\p{N}/u.test(s) || s.trim() === "#DIV/0!";
