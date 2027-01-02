@@ -21,7 +21,7 @@ const NUMBER_FORMS = [
 
 /**
  * Every number the text could be, each with half a unit of its last shown decimal (a shown number is a rounded one).
- * `decimal` = the column's signed decimal mark, the only one read then; undefined = both.
+ * `decimal` = the column's signed decimal mark: the only one read when the text reads under it at all; else, and when undefined, both.
  */
 function numberReadings(text, decimal) {
   let s = text;
@@ -49,8 +49,9 @@ function numberReadings(text, decimal) {
   const body = s.replace(/(?<=\d)[\s'’](?=\d)/g, "");
   const out = [];
   if (!/\d/.test(body)) return out;
-  for (const f of NUMBER_FORMS) {
-    if ((decimal !== undefined && f.mark !== decimal) || !f.re.test(body)) continue;
+  const fits = NUMBER_FORMS.filter((f) => f.re.test(body));
+  const signed = fits.filter((f) => f.mark === decimal);
+  for (const f of signed.length ? signed : fits) {
     const plain = body.replace(f.group, "").replace(f.mark, ".");
     const dot = plain.indexOf(".");
     const v = (neg ? -1 : 1) * Number(plain);
@@ -87,7 +88,7 @@ function dateReadings(text) {
 
 /**
  * What `text` could be read as: `{ text, numbers, dates }`. A blank or overlong text reads as nothing. A signed format settles the
- * reading: `decimal` = the column's signed decimal mark; `day` = the "YYYY-MM-DD" the text reads as in the column's signed date
+ * reading: `decimal` = the column's signed decimal mark (see `numberReadings`); `day` = the "YYYY-MM-DD" the text reads as in the column's signed date
  * format (null = none signed, or the text does not read in it), and then that day is the only one.
  * @param {string} text @param {string} [decimal] @param {string|null} [day]
  */

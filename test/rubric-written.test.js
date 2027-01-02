@@ -208,6 +208,12 @@ test("a signed decimal mark is the only one read", () => {
   // no signed mark: both readings
   assert.deepEqual(flagged(sumIf("1,250"), K(N(1.25))), [2]);
   assert.deepEqual(flagged(sumIf("1,250"), K(N(1250))), [2]);
+  // a text that does not read under the signed mark at all keeps both readings
+  assert.deepEqual(flagged(signedMark("12.5", comma), K(N(12.5))), [2]);
+  assert.deepEqual(flagged(signedMark("12,5", dot), K(N(12.5))), [2]);
+  // "1.250" reads under "," (a thousands mark), so it is 1250 only
+  assert.deepEqual(flagged(signedMark("1.250", comma), K(N(1250))), [2]);
+  assert.equal(flagged(signedMark("1.250", comma), K(N(1.25))), null);
   // rounding stays
   assert.deepEqual(flagged(signedMark("33,33", comma), K(N("33.333333333333336"))), [2]);
 });
