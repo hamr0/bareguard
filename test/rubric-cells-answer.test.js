@@ -221,13 +221,14 @@ test("exact sums: a cell over 400 digits enters as the double it reads as", asyn
   assert.deepEqual((await green(C("sum", { column: "V" }), t)).answer, { value: 3 });
 });
 
-test("median: the middle two enter as the doubles they read as; their mean is exact", async () => {
+test("median: the exact mean of the middle two cells' text, as sum reads them", async () => {
   const median = async (cells) => (await green(C("median", { column: "V" }), mk(["V"], cells.map((c) => [c])))).answer.value;
   assert.equal(await median(["0.2", "0.1"]), 0.15);
   const big = `1${"0".repeat(308)}`;
   assert.equal(await median([big, big]), 1e308);
-  // 10000000000000001 reads as the double 1e16, as it does for min, max and topN
-  assert.equal(await median(["10000000000000001", "-10000000000000000"]), 0);
+  assert.equal(await median(["10000000000000001", "-10000000000000000"]), 0.5);
+  // two large cells that nearly cancel: their own text, not the shortest form of each double
+  assert.equal(await median(["1180591620717411303424", "-1180591620717411041280"]), 131072);
   assert.equal(await median(["-3", "9", "1"]), 1);
 });
 

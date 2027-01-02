@@ -1223,14 +1223,14 @@ function runFormula(t, plan) {
 //   returns `{ answer, blank, ... }` or, when there is no answer, `{ fail: { kind, ... } }`. Unreadable cells are in `ctx`.
 // `early(claim)` is the part of the claim check that runs before the math.
 
-/** The exact decimal of a finite double (its shortest form). @param {number} v */
-function decimalOfDouble(v) {
-  const s = plainDecimal(v);
-  const neg = s.charCodeAt(0) === 45;
-  return { .../** @type {{int: string, frac: string}} */ (parseGrammar(s, neg ? 1 : 0, s.length)), neg };
-}
 /** The exact form of a number cell the float reader read as `v`; a cell too long for the exact reader enters as the double it reads as. */
-const sumCell = (s, dec, v) => exactDecimal(s, dec) ?? decimalOfDouble(v);
+function sumCell(s, dec, v) {
+  const d = exactDecimal(s, dec);
+  if (d !== null) return d;
+  const t = plainDecimal(v);
+  const neg = t.charCodeAt(0) === 45;
+  return { .../** @type {{int: string, frac: string}} */ (parseGrammar(t, neg ? 1 : 0, t.length)), neg };
+}
 /** The exact sum {n, k} of `numbers()` entries. */
 function exactSum(entries, dec) {
   const by = [];
@@ -1289,14 +1289,11 @@ function cellsOp(plan, t, ctx) {
           a = ratioNumber(s.n, BigInt(vs.length) * 10n ** BigInt(s.k));
         } else if (op === "min") a = vs.reduce((x, y) => (y < x ? y : x));
         else if (op === "max") a = vs.reduce((x, y) => (y > x ? y : x));
-        else {
-          const s = Float64Array.from(vs).sort();
-          const mid = s.length >> 1;
-          if (s.length % 2) a = s[mid];
-          else { // the middle two enter as the doubles they read as (as min, max and topN do); their mean is exact, so it cannot overflow
-            const two = joinDecimals(addDecimal(addDecimal([], decimalOfDouble(s[mid - 1])), decimalOfDouble(s[mid])));
-            a = ratioNumber(two.n, 2n * 10n ** BigInt(two.k));
-          }
+        else if (vs.length % 2) a = Float64Array.from(vs).sort()[vs.length >> 1];
+        else { // the exact mean of the middle two cells' text; cells that read as the same double keep sheet order (the sort is stable)
+          const byValue = [...entries].sort((x, y) => x.v - y.v);
+          const two = exactSum(byValue.slice(vs.length / 2 - 1, vs.length / 2 + 1), dec);
+          a = ratioNumber(two.n, 2n * 10n ** BigInt(two.k));
         }
         return {
           grade(claim) {
