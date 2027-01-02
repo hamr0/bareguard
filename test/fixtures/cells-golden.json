@@ -1473,7 +1473,9 @@
    "expected": [
     {
      "check": "ex-topN",
-     "rows": [],
+     "rows": [
+      2
+     ],
      "tied": null
     }
    ]
@@ -1933,7 +1935,7 @@
    "expected": [
     {
      "check": "ex-percentOfTotal",
-     "value": 94.73684210526315
+     "value": 94.73684210526316
     }
    ]
   },

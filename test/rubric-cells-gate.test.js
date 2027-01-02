@@ -701,15 +701,15 @@ test("overflow sum: AT the largest finite sum an exact claim is green, one more 
   assert.deepEqual(kindsOf(await sumRun([h, h, h], 5)), [OV], "2.4e308 overflows");
 });
 
-test("overflow average and sumIf / averageIf: the sum overflowing is value-overflow, never a match", async () => {
+test("overflow average and sumIf / averageIf: a total too large is value-overflow; the mean of the same cells is exact (#96)", async () => {
   const h = "8" + "0".repeat(307);
   assert.equal((await sumRun([h, h], 8e307, "average")).verdict, "green");
-  assert.deepEqual(kindsOf(await sumRun([h, h, h], 8e307, "average")), [OV]);
+  assert.equal((await sumRun([h, h, h], 8e307, "average")).verdict, "green", "the sum is over the largest double, the mean is not");
   const cond = (op) => ({ id: "s", rule: "cells", table: "t", claim: "c", op, column: "A", where: [{ column: "A", cmp: "gt", value: 1 }] });
-  for (const op of ["sumIf", "averageIf"]) {
-    const t = { t: oneCol([big(308), big(308)]) };
-    assert.deepEqual(kindsOf(await step([cond(op)], t, { c: { value: 5 } })), [OV], op);
-  }
+  const t = { t: oneCol([big(308), big(308)]) };
+  assert.deepEqual(kindsOf(await step([cond("sumIf")], t, { c: { value: 5 } })), [OV]);
+  assert.deepEqual(kindsOf(await step([cond("averageIf")], t, { c: { value: 5 } })), ["value-mismatch"]);
+  assert.equal((await step([cond("averageIf")], t, { c: { value: 1e308 } })).verdict, "green");
 });
 
 test("overflow median: the mean of the two middle values is computed without overflowing (1e308 and 1e308 -> 1e308)", async () => {

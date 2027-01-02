@@ -21,7 +21,7 @@ import { resolveWithSymlinks, findSymlinkComponent, within, norm } from "./fs.js
 import { isNonArrayObject } from "./plain-object.js";
 import { MAX_DEPTH as FORMULA_MAX_DEPTH } from "./rubric-formula.js";
 import { collapseWs, carriesOnEdges, carriesOnEdgesAt, foldCarry, nfcBounded } from "./rubric-carry.js";
-import { evaluate, makeEnv, formulaRowsOf, tableShaOf, signedProblem, ruleFieldNames, CELLS_RULES, CELLS_GAP_KINDS, FIELD_DOCS, VOCAB_OPS, EXAMPLE_TABLES, DECIMALS_EXAMPLE, DATE_FORMATS, DECIMAL_STYLES, TABLE_MAX_CELLS, TABLE_MAX_CHARS, CLAIM_MAX } from "./rubric-cells.js";
+import { evaluate, makeEnv, formulaRowsOf, cellsAnswerOf, tableShaOf, signedProblem, ruleFieldNames, CELLS_RULES, CELLS_GAP_KINDS, FIELD_DOCS, VOCAB_OPS, EXAMPLE_TABLES, DECIMALS_EXAMPLE, DATE_FORMATS, DECIMAL_STYLES, TABLE_MAX_CELLS, TABLE_MAX_CHARS, CLAIM_MAX } from "./rubric-cells.js";
 import { evalItemShape, resolveItemPath, cleanPiece, COMPARE_KINDS, UNIQUE_KINDS } from "./rubric-item-shape.js";
 import { MONTH_LANGS, MONTH_NAME_MAX } from "./rubric-months.js";
 import { parseBound, compareBounds, decideQuote, parseClaimValue, displayCanon, parseClaimText, textPresent, textAfter, textSpanPresent, textSpanAfter } from "./rubric-locate.js";
@@ -116,6 +116,21 @@ import { parseBound, compareBounds, decideQuote, parseClaimValue, displayCanon, 
  * @property {EvidenceSpan[]} spans sorted by (decide, start); at most 50
  * @property {number} [spansTotal] present only when spans were cut
  *
+ * @typedef {Object} CellsAnswer
+ * @property {boolean} ok
+ * @property {{value?: any, rows?: number[], keys?: any[], values?: any[], totals?: {group: string, total: number}[], bands?: Object<string, string>, days?: Object<string, number>}} [answer] when `ok`: the claim shape, every form filled
+ * @property {number[]} [blank] when `ok`
+ * @property {{rows: number[], take: number}} [tied] topN, a tie that does not fit
+ * @property {number[]} [unknown] formula
+ * @property {{row: number, column: string, kind: "unreadable"}[]} [skipped] formula with `unreadable: "skip"`
+ * @property {string} [kind] when not `ok`
+ * @property {{row: number, column: string}[]} [bad] kind "unreadable-cell"
+ * @property {number[]} [rows] the rows of a kind that names rows
+ * @property {number} [measured]
+ * @property {number} [limit]
+ */
+
+/**
  * @typedef {Object} StepResult
  * @property {"green"|"red"|"stopped"} verdict
  * @property {string} checkpoint
@@ -123,7 +138,7 @@ import { parseBound, compareBounds, decideQuote, parseClaimValue, displayCanon, 
  * @property {string|null} outputSha sha256 (hex) of `opts.outputBytes`, else of a string output's UTF-8 bytes; null for an object output with no `outputBytes`
  * @property {Gap[]} gaps what the worker may see; [] unless red
  * @property {Fault|null} fault the first fault, when stopped
- * @property {{gaps: Gap[], faults: Fault[], evidence: EvidenceEntry[], evidenceTotal?: number, matched: {check: string, phrases: string[], phrasesTotal?: number}[], expected?: Object<string, any>[], matches?: {check: string, rows: number[], unknown: number[], skipped?: {row: number, column: string, kind: "unreadable"}[], rowsTotal?: number, unknownTotal?: number, skippedTotal?: number}[]}} full everything, for the human. `expected` (present only when a `cells`/`table`/`diff` check computed one): one entry `{ check, ...}` per such check with the answer bareguard computed (`value`, `rows`, `totals`, ...; row lists capped at 200 with a `...Total`). Never in `gaps`. `evidence` (RULED #66): where each `cited` check that signs `decides` read, one entry per claim (first 100 claims per check; `evidenceTotal` = all such claims in the call, present only when some were cut). Never in `gaps`, never in the audit line. `matched` (RULED #69): one entry `{ check, phrases, phrasesTotal? }` per GREEN `carriesAny` check (the signed phrases found, in signed order, at most 20; `phrasesTotal` only when cut); always present, `[]` when none; never in `gaps`, the audit line or the humanChannel ask. `matches` (RULED #93; present only when a `formula` / `formulaAll` check evaluated): the row numbers where its tree is true (`rows`) and unknown (`unknown`), at most 100,000 row numbers in the two together over the call (`rowsTotal` / `unknownTotal` when cut), on green and red; a `formula` check that signs `unreadable: "skip"` (RULED #95) also has `skipped`, the `{ row, column, kind: "unreadable" }` cells of the rows it left out (never cell text), at most 100,000 of them over the call, counted apart from `rows` / `unknown` (`skippedTotal` when cut); never in `gaps`, the audit line or the humanChannel ask.
+ * @property {{gaps: Gap[], faults: Fault[], evidence: EvidenceEntry[], evidenceTotal?: number, matched: {check: string, phrases: string[], phrasesTotal?: number}[], expected?: Object<string, any>[], matches?: {check: string, rows: number[], unknown: number[], skipped?: {row: number, column: string, kind: "unreadable"}[], rowsTotal?: number, unknownTotal?: number, skippedTotal?: number}[]}} full everything, for the human. `expected` (present only when a `cells`/`table`/`diff` check computed one): one entry `{ check, ...}` per such check with the answer bareguard computed (`value`, `rows`, `totals`, ...). topN: `rows` holds every row that certainly belongs (all n when the tie at the cut fits; every tied row with `ties: "all"`), and `tied: { rows, take }` is set only when the tie does not fit, else null. Lists are cut at 200 entries, and a cut list says so: `rowsTotal`, `valuesTotal`, `totalsTotal`, `bandsTotal`, `daysTotal`, and `tied.rowsTotal` inside `tied` (`cellsAnswer` gives the uncut lists). Never in `gaps`. `evidence` (RULED #66): where each `cited` check that signs `decides` read, one entry per claim (first 100 claims per check; `evidenceTotal` = all such claims in the call, present only when some were cut). Never in `gaps`, never in the audit line. `matched` (RULED #69): one entry `{ check, phrases, phrasesTotal? }` per GREEN `carriesAny` check (the signed phrases found, in signed order, at most 20; `phrasesTotal` only when cut); always present, `[]` when none; never in `gaps`, the audit line or the humanChannel ask. `matches` (RULED #93; present only when a `formula` / `formulaAll` check evaluated): the row numbers where its tree is true (`rows`) and unknown (`unknown`), at most 100,000 row numbers in the two together over the call (`rowsTotal` / `unknownTotal` when cut), on green and red; a `formula` check that signs `unreadable: "skip"` (RULED #95) also has `skipped`, the `{ row, column, kind: "unreadable" }` cells of the rows it left out (never cell text), at most 100,000 of them over the call, counted apart from `rows` / `unknown` (`skippedTotal` when cut); never in `gaps`, the audit line or the humanChannel ask.
  * @property {Object<string, {baseline:number, baselineSource:{anchor:string, route:string}}>} baselines seed baselines this call measured, for the caller/gate to record
  * @property {Object<string, {count:number, sha256:string}>} callerItems caller item lists this call used (count + sha256 of the JSON list), for the audit
  */
@@ -2220,6 +2235,32 @@ export function formulaRows(check, tables, inputs) {
     return { ok: false, kind: "check-invalid" };
   }
   return formulaRowsOf(c, tables, inputs);
+}
+
+/**
+ * The whole computed answer of a signed `cells` check on these tables, without a claim (RULED #96). The grader's own evaluator.
+ * @param {object} check a signed or drafted `cells` check, any op (not mutated)
+ * @param {Object<string, {header: string[], rows: {rowNumber: number, cells: string[]}[]}>} tables
+ * @param {{name: string, sha256: string}[]} [inputs] the spec's `inputs` (`rubric.inputs`): with it the table must hash to its signed sha256
+ * @returns {CellsAnswer}
+ * @when Reach for this when you need the answer of a `cells` check itself, before or without a worker's claim: to fill a report with figures bareguard computed, or to show the person the answer their check gives while they sign it. It is the evaluator `checkStep` uses, and every form of `answer` is green as a claim (unreleased). To judge a claim use `checkStep`; for the rows of a `formulaAll` check use `formulaRows`.
+ * @category rubric
+ * @signature cellsAnswer(check: object, tables: object, inputs?: {name: string, sha256: string}[]) => { ok: boolean, answer?: object, blank?: number[], tied?: {rows: number[], take: number}, unknown?: number[], skipped?: {row: number, column: string, kind: "unreadable"}[], kind?: string, bad?: {row: number, column: string}[], rows?: number[], measured?: number, limit?: number }
+ * @fails Never throws. No answer is `{ ok: false, kind }` and no figure or partial list. "check-invalid": not a `cells` check as createRubric would accept it (`id` is not validated), hostile or unclonable input, a column or row the table does not have, or an unreadable `inputs`. "table-invalid": the table is missing or malformed. "sha-mismatch": only when `inputs` names the table with another sha256; without `inputs` the hash is not checked. "table-too-large" `{ measured, limit }`: over 500,000 cells or 16 MiB of text. "formula-too-large" `{ measured, limit }`: as `formulaRows`. "unreadable-cell" `{ bad: [{ row, column }] }`: every unreadable cell the check reads, by row then column; it wins over the kinds below. "div-zero" `{ rows }`: formula rows dividing by zero. "no-values": average, averageIf, median, min, max, earliest, latest or a formula average/min/max over no values, or percentOfTotal with a total of 0. "value-overflow": the computed value is too large to be a number; for groupTotals `{ rows }`, the first row of each such group. "fewer-than-n" `{ measured, limit }`: topN with `measured` numbers and `n` = `limit`. "lookup-not-unique" `{ measured }`: the key matches `measured` rows. "lookup-unreadable" `{ rows }`: the found cell is not a number or date. "empty-operand" `{ rows }`: band or daysSince rows with a blank cell and no `allowEmpty`. "no-band" `{ rows }`: rows in no band (reported when no cell is blank or unreadable). Success is `{ ok: true, answer, blank }`: `answer` is the claim shape with every form filled and nothing cut (`{ value }`, `{ totals }` in the order of each group's first counted row, `{ bands }`, `{ days }`, `{ values, rows }` for duplicates with values first seen first and rows ascending (not paired), `{ rows }` plus `keys` when `keyColumn` is signed (`keys[i]` belongs to `rows[i]`), `{ rows, values }` for topN). topN rows are best first and match `values`; when the tie at the cut does not fit, `rows` holds only the rows that certainly belong and `tied: { rows, take }` names the tied rows in sheet order, any `take` of which complete the answer. With `ties: "all"` every tied row is in `rows`, so `rows` can be longer than `values`. earliest, latest and a text or date lookup give the cell's own text. `blank` is the rows whose cell in the op's own column was blank and so not counted, among the rows the op looks at (formula: the aggregated column; [] for countIf, countEmpty, rowCount, rows, found, lookup, daysBetween, a single-cell daysSince). A formula answer also has `unknown` and, when signed, `skipped`, as `formulaRows`. A claim may hold at most 100,000 entries; an answer can be longer.
+ * @example
+ * import { cellsAnswer } from "bareguard";
+ * const sheet = { header: ["Item", "Spend"], rows: [{ rowNumber: 2, cells: ["a", "0.10"] }, { rowNumber: 3, cells: ["b", ""] }, { rowNumber: 4, cells: ["c", "0.20"] }] };
+ * cellsAnswer({ id: "total", rule: "cells", table: "t", claim: "a", op: "sum", column: "Spend" }, { t: sheet });
+ * // { ok: true, answer: { value: 0.3 }, blank: [3] }
+ */
+export function cellsAnswer(check, tables, inputs) {
+  let c;
+  try {
+    c = snapshot(check, "check", 0);
+  } catch {
+    return { ok: false, kind: "check-invalid" };
+  }
+  return cellsAnswerOf(c, tables, inputs);
 }
 
 /**

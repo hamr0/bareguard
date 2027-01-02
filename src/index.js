@@ -56,6 +56,7 @@ export {
   rubricSha,
   tableSha,
   formulaRows,
+  cellsAnswer,
   checkStep,
   runTableChecks,
   renderGaps,

@@ -103,3 +103,34 @@ export function plainDecimal(v) {
 export function decToString(d) {
   return (d.neg ? "-" : "") + d.int + (d.frac ? "." + d.frac : "");
 }
+
+// --- exact sums (RULED #96) ------------------------------------------------------------------
+// A running sum is a sparse array `by`, by[k] = the BigInt sum of the added values that have k decimals: no rescaling per add.
+
+/** Add one exact decimal {neg, int, frac} into `by`, and hand `by` back. @param {bigint[]} by @param {{neg: boolean, int: string, frac: string}} d */
+export function addDecimal(by, d) {
+  const n = BigInt(d.int + d.frac);
+  by[d.frac.length] = (by[d.frac.length] ?? 0n) + (d.neg ? -n : n);
+  return by;
+}
+/** The exact total of `by` as n / 10^k. @param {bigint[]} by */
+export function joinDecimals(by) {
+  const k = Math.max(by.length - 1, 0);
+  let n = 0n;
+  by.forEach((s, i) => { n += s * 10n ** BigInt(k - i); }); // forEach skips the holes
+  return { n, k };
+}
+/** The JS number nearest n / 10^k (Infinity when too large). @param {{n: bigint, k: number}} sum */
+export const decimalNumber = ({ n, k }) => Number(`${n}e-${k}`);
+// No two doubles' halfway point has more than 767 significant digits, so 800 digits and one digit for "there is more" round correctly.
+const RATIO_DIGITS = 800;
+/** The JS number nearest n / d (d not 0). @param {bigint} n @param {bigint} d */
+export function ratioNumber(n, d) {
+  if (n === 0n) return 0;
+  const sign = n < 0n !== d < 0n ? "-" : "";
+  if (n < 0n) n = -n;
+  if (d < 0n) d = -d;
+  const s = Math.max(RATIO_DIGITS - (String(n).length - String(d).length), 0);
+  const x = n * 10n ** BigInt(s);
+  return Number(`${sign}${x / d}${x % d === 0n ? "0" : "1"}e-${s + 1}`);
+}
