@@ -578,6 +578,7 @@ No answer is `{ ok: false, kind, ... }` with no figure and no partial list:
 | `sha-mismatch` | | `inputs` names the table with another sha256 (without `inputs` the hash is not checked) |
 | `no-result` | `bad: [{ row, column }]` | a column the check reads holds a `none` cell (§17.4); nothing is computed |
 | `merged-cell` | `bad: [{ row, column }]` | the same for a `merged` cell; when there are both, `no-result` is given |
+| `written-differently` | `bad: [{ row, column }]` | a column the check reads as text holds a number or date written another way (§17.9); nothing is computed; `no-result` and `merged-cell` win |
 | `table-too-large` | `measured`, `limit` | over the size caps (`formulaRows` calls this `table-invalid`) |
 | `formula-too-large` | `measured`, `limit` | over the formula work limit (§14.3) |
 | `unreadable-cell` | `bad: [{ row, column }]` | every unreadable cell the check reads, by row then column, with no cap; it wins over the kinds below. For `rows` with `valueKind: "number"` this includes an unreadable key cell |
@@ -615,7 +616,7 @@ Verdicts and gaps are unchanged. topN's `rows` dropped the tied rows when they f
 
 `cellsAnswer`, its result shape and its `kind` values; exact sums; the new `full.expected` keys and the topN `rows` rule.
 
-## 17. Tables with typed cells (RULED #97, 2027-01-02; unreleased)
+## 17. Tables with typed cells (RULED #97 and #98, 2027-01-02; unreleased)
 
 Ruling #97 (rubric-prd.md §12), hamr; asked by him after talks with bareoffice and bareloop. bareoffice reads an Excel sheet as a table whose cells know their kind. bareguard takes that table as it is. There is no dependency in either direction, no check gains a field, and every `rubricSha` and every result on a table of plain strings is unchanged.
 
@@ -697,7 +698,7 @@ The options are checked by `createRubric`'s own rules for `dateFormats` and `dec
 | `table-invalid` | | the table is missing or malformed |
 | `table-too-large` | `measured`, `limit` | over 500,000 cells or 16 MiB of text, blank rows and written-out numbers included |
 
-**For reading and printing only. Give the checks the ORIGINAL table: in this text a `none` or `merged` cell looks blank.** When both lists are empty, and header names are unique, a check gives the same result on `{ header, rows }` from `tableText` with its own formats as on the typed table (their `tableSha` differs, so sign the one you pass).
+**For reading and printing only. Give the checks the ORIGINAL table: in this text a `none` or `merged` cell looks blank.** When both lists are empty, and header names are unique, a check gives the same result on `{ header, rows }` from `tableText` with its own formats as on the typed table (their `tableSha` differs, so sign the one you pass), except that only the typed table can be red `written-differently` (§17.9): in plain strings the kinds are gone.
 
 ### 17.7 Known limits
 
@@ -714,10 +715,40 @@ bareguard cannot see these:
 - Numbers stored as text are counted, though Excel's `SUM` leaves them out.
 - A date with a time is unreadable in a date column (common in exports).
 - A column of only real dates reads under every signed format, so a format detector must look at `kind`.
-- A `diff` compares the strings, so a number 5 that became the text "5" is not a change.
+- A `diff` compares the strings, so a number 5 that became the text "5" is not a change. `written-differently` (§17.9) does not cover `diff` at all: not its keys, `exceptKeys` or the `where` of `newColumnRule`.
+- `written-differently` (§17.9) does not read: unit words ("5 kg", "Week 12"), a month or a year alone, a month without a year, weekdays, ordinals ("4th"), "de" in a Spanish long date, a date inside longer text, a time after the date, scientific notation ("1.25E+11"), fractions ("1 1/4"), "-" for zero, currency marks that are not a symbol or an ISO code ("kr", "Rs"), or a number format that shows words. Two number cells that are both SHOWN as 0.30 but stored differently are still two values.
+- `written-differently` can be red where the text was right: any reading counts, so `01/02/2026` in a column signed `DD/MM/YYYY` is red when 2 January is also a date cell there, `1,250` in a `","` column is red against a cell holding 1250, and `15` is red against a stored 15.2 even when a 15 cell exists. Write the stored way; where that is the same string, give the column distinct values or narrow the rows with `range`.
 
 Not built: a count of formula cells (the harness holds the table and can count), a total-row guess, reading CSV, and any Word code. A Word file needs none: join its paragraphs with `"\n"` and use that text as a `cited` source.
 
 ### 17.8 SemVer surface (unreleased)
 
-The typed cell form and its eight kinds; `headerRow` and what it turns on; the conversion of 17.2; the gap kinds `no-result` and `merged-cell`; the hash of typed cells; `tableText`, its result shape and its `kind` values.
+The typed cell form and its eight kinds; `headerRow` and what it turns on; the conversion of 17.2; the gap kinds `no-result` and `merged-cell`; the hash of typed cells; `tableText`, its result shape and its `kind` values; the gap and answer kind `written-differently` and what it reads (§17.9, may get narrower).
+
+### 17.9 Written differently: `written-differently` (RULED #98, 2027-01-02; unreleased)
+
+Ruling #98 (rubric-prd.md §12), hamr; agreed with bareloop and bareoffice. A `number` or `date` cell reaches a TEXT compare as its stored string (`1250`, `2026-03-04`). People write what the sheet shows (`1,250`, `04/03/2026`). That silently matched nothing: a `sumIf` of 0 was green where the true sum was 5, and `noDuplicates` was green on the number 2 beside the text `2.00`. Such a check is now red. Nothing is ever matched by value and nothing is guessed.
+
+**The test.** A text "could be" a stored cell when the string the check sees for that cell (after §17.2, so signed `dateFormats` and `decimals` are already applied) is NOT the text, and under at least one reading the text is that cell's value as shown. A blank text never counts.
+
+- Number readings: outer spaces; spaces (no-break and narrow no-break too) and apostrophes between digits; a leading or trailing minus or plus; brackets as negative; a currency symbol and an ISO 4217 currency code (upper case, from the runtime's own list), at most one of each, before or after; `%` (the value and the value / 100); either `.` or `,` as the decimal mark with the other as thousands mark (`1,250` is 1250 and 1.25; lakh grouping `12,34,567` too); leading zeros.
+- Rounding: a text with d decimals is any number that rounds to it at d decimals, halves going either way (`33.33` is 33.333333333333336; `1250` is 1250.4; `15%` is 0.1512).
+- Date readings: day, month and year in numbers, in both day orders and year first, separated by `/` `.` `-` or a space, 1 or 2 digit day and month, 2 or 4 digit year (a 2-digit year is any century); day, month name, year and month name, day, year, with the month names and short forms of every built-in language (`en de fr es it pt nl`). A date cell with a time counts as its day. A time alone has no day.
+
+**Where.** Only `number` and `date` cells count, only in the rows in `range`, and only in columns the check reads as text. A table with none of those cells is handled exactly as before.
+
+| Read as text | What is tested | `bad` names |
+|---|---|---|
+| `where` `equals`, formula `equals`, `found` with a text needle, `lookup` `keyValue` | the signed text against each number or date cell of that column | those number or date cells |
+| `duplicates`, table `noDuplicates`, `uniqueCount` as text, `groupTotals` `groupColumn`, `rows` `keyColumn` as text | each text cell of the column against its number and date cells | those text cells |
+| formula `containsPhrase` | see below | every number and date cell of the column |
+
+`containsPhrase` compares in its own folded form (case, NFC, spaces), so a cell that folds to the phrase is the same spelling. It is red when the phrase could be a number or date cell of the column; or the column holds a number cell and the phrase reads as a number but is not plain digits (a currency, thousands marks, leading zeros; the point is a comma in a column signed `decimals` `","`); or the column holds a date cell and the phrase reads as a date that is not in the column's signed format (`YYYY-MM-DD` when none is signed).
+
+It does not matter that another condition would have left the row out. The `where` conditions of `diff` `newColumnRule` are not tested (§17.7).
+
+**Results.** Found before any claim is read or anything is computed, after `no-result` and `merged-cell`, which win. Grading: red, one gap, `items` as `"row:Column"` in table order, 20 shown with `itemsTotal` past that. `cellsAnswer` and `formulaRows`: `{ ok: false, kind: "written-differently", bad: [{ row, column }] }`, uncapped. The fix is to write the text the stored way.
+
+**Cost.** Linear in the cells for signed texts (the number of signed texts is capped); a column compared with itself sorts its numbers once and searches them, so n log n. Texts over 64 characters are not read: every form above is shorter.
+
+This gap may get NARROWER in a later release (a reading that turns out to be noise can be dropped).
