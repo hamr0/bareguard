@@ -276,7 +276,7 @@ Red from the claim: `claim-missing`, `claim-malformed`, `claim-unreadable`, `cla
 
 ### The answer without a claim, and exact sums (ruling #96, unreleased)
 - `cellsAnswer(check, tables, inputs?)` gives the whole computed answer of any `cells` check: `{ ok: true, answer, blank, tied?, unknown?, skipped? }`, `answer` being the claim shape with every form filled and nothing cut, and green as a claim (up to the 100,000 entries a claim may hold). No answer is `{ ok: false, kind, ... }` with no figure. Every shape and `kind`: `cells-prd.md` §16.
-- `sum`, `sumIf`, `average`, `averageIf`, `groupTotals` and `percentOfTotal` are exact decimal math, rounded once to a JS number. `median`'s middle two enter as the doubles they read as, and their mean is exact. This changes the grade only for numbers floating point cannot hold (large cells that cancel, more than about 17 significant digits, a total too large for a number, a `percentOfTotal` total of 0, a `tolerance` near 0 on cells that cancel): `cells-prd.md` §16.2 lists each.
+- `sum`, `sumIf`, `average`, `averageIf`, `groupTotals`, `percentOfTotal` and `median`'s middle two are exact decimal math, rounded once to a JS number. This changes the grade only for numbers floating point cannot hold (large cells that cancel, more than about 17 significant digits, a total too large for a number, a `percentOfTotal` total of 0, a `tolerance` near 0 on cells that cancel): `cells-prd.md` §16.2 lists each.
 - `full.expected` of `topN` lists every row that certainly belongs; a list cut at 200 carries a `...Total`.
 
 ### `table`: no claim, checks the table itself

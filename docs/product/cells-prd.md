@@ -592,13 +592,12 @@ Every form of an `ok` answer is green in `checkStep` on the same table (a topN t
 
 ### 16.2 Exact sums
 
-`sum`, `sumIf`, `average`, `averageIf`, `groupTotals` and `percentOfTotal` are computed in exact decimal math on the cells' text and converted once, to the nearest JS number, at the end. For an even count, `median`'s two middle cells enter as the doubles they read as (as in `min`, `max` and `topN`), each written in its shortest decimal form; their mean is then exact and converted once. The compare with the claim and its tolerance are unchanged. Which cells are readable is unchanged; a number cell of more than 400 digits enters a sum as the double it reads as. `min`, `max`, `topN`, `lookup`, conditions, `rowMath` and `diff` are as before, and so are the formula ops (already exact).
+`sum`, `sumIf`, `average`, `averageIf`, `groupTotals`, `percentOfTotal` and the mean of the two middle values of `median` are computed in exact decimal math on the cells' text and converted once, to the nearest JS number, at the end. Cells are put in `median` order by the double they read as; among cells that read as the same double, sheet order decides which is the middle one. The compare with the claim and its tolerance are unchanged. Which cells are readable is unchanged; a number cell of more than 400 digits enters a sum as the double it reads as. `min`, `max`, `topN`, `lookup`, conditions, `rowMath` and `diff` are as before, and so are the formula ops (already exact).
 
 **Grades that change** compared with 0.46.0. All need numbers that floating point cannot hold or rounds, or a total too large for one:
 
 - Large cells that cancel out: `1e16`, `1`, `-1e16` sums to 1 (was 0). So a claim of 0 that was green is now red.
-- Cells with more digits than a double keeps (about 17 significant digits), where the difference shows: `10000000000000001` and `-10000000000000000` sum to 1 (was 0). Their median is still 0.
-- A `median` whose two middle values are very large and nearly cancel: the shortest decimal form of a large double is not its binary value, so `1180591620717411303424` and `-1180591620717411041280` have median 150000 (was 131072).
+- Cells with more digits than a double keeps (about 17 significant digits), where the difference shows: `10000000000000001` and `-10000000000000000` sum to 1 and have median 0.5 (both were 0).
 - A running sum that overflowed although the true sum fits is now compared (was `value-overflow`).
 - `average` and `averageIf` of cells whose total is too large to be a number now give the mean (was `value-overflow`). `sum` of the same cells is still `value-overflow`, and so is `percentOfTotal`.
 - `percentOfTotal` with a true total of 0 (`0.1`, `0.2`, `-0.3`) is `no-values` (a percent of the leftover float noise was computed). The reverse also happens: a total that floating point read as 0 but is not (the two cancel cases above, or cells below the smallest double) now gives a percent (was `no-values`).
