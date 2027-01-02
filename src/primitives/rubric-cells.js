@@ -1,7 +1,8 @@
 // rubric `cells` / `table` / `diff` rules (docs/product/cells-prd.md, ruling #67).
 //
 // The caller parses its file and hands TYPED ROWS: `{ header: string[], rows: [{ rowNumber, cells: string[] }] }`
-// (every cell a string, rowNumber 2-based and strictly increasing). The signer picks the op, the columns and the
+// (every cell a string, rowNumber 2-based and strictly increasing), or bareoffice's table() shape, `{ headerRow, header, rows }` with
+// `{ text, kind }` cells (RULED #97): `textTable` turns that one into strings, and the evaluators only ever see strings. The signer picks the op, the columns and the
 // conditions; the step supplies VALUES only (the claim). bareguard recomputes and compares. No model, no clock, no user
 // regex, no formula language (Laws 5, 11) except the signed closed tree of ops `formula` / `formulaAll` (RULED #93, rubric-formula.js). Law 1: a bad or hostile CLAIM is red. Law 10: a broken check or table, or an
 // unexpected exception, is `stopped`, never green.
@@ -12,9 +13,10 @@
 import { createHash } from "node:crypto";
 import { EN_MONTHS_3, MONTH_LANGS, RE_ISO, isRealDay } from "./rubric-months.js";
 import { isNonArrayObject } from "./plain-object.js";
-import { parseGrammar, decToString, plainDecimal } from "./rubric-decimal.js";
+import { parseGrammar, decToString, plainDecimal, addDecimal, joinDecimals, decimalNumber, ratioNumber } from "./rubric-decimal.js";
 import { foldCarry } from "./rubric-carry.js";
-import { checkFormula, evalFormula, ratOfDec, ratOfInt, addDecimalRat, averageRat, compareRat, ratToNumber, BLANK, BAD, PERCENT_AS } from "./rubric-formula.js";
+import { writtenReadings, storedCell, couldBe, writtenIndex } from "./rubric-written.js";
+import { checkFormula, walkFormula, evalFormula, ratOfDec, ratOfInt, addDecimalRat, averageRat, compareRat, ratToNumber, BLANK, BAD, PERCENT_AS } from "./rubric-formula.js";
 
 // --- constants ---------------------------------------------------------------
 
@@ -48,6 +50,14 @@ const FLOAT_SLACK = 1e-9; // relative slack for float noise only
 export const DATE_FORMATS = Object.freeze(["YYYY-MM-DD", "DD/MM/YYYY", "MM/DD/YYYY", "D MMM YYYY"]);
 export const DECIMAL_STYLES = Object.freeze([".", ","]); // the closed list a `decimals` entry may name (RULED #89)
 const MONTHS = EN_MONTHS_3; // the shared module owns the table; this reader stays English 3-letter only
+
+// RULED #97: the kinds of a cell object. A cell of a NO_ANSWER kind holds nothing to read: `gap` is what a check that reads it says,
+// `list` is where `tableText` names it. Gaps come in this order.
+const NO_ANSWER = Object.freeze({ none: { gap: "no-result", list: "noResult" }, merged: { gap: "merged-cell", list: "merged" } });
+const CELL_KINDS = Object.freeze(["text", "number", "date", "bool", "error", "empty", ...Object.keys(NO_ANSWER)]);
+/** What the evaluators see in a no-answer cell they do not read: only `noEmptyRows` can, and such a row is not empty. */
+const NOT_BLANK = "#NO-ANSWER";
+const WRITTEN = "written-differently"; // RULED #98: the gap and answer kind of `writtenCells`
 
 // --- readers (SemVer surface: changing them changes verdicts) ------------------
 
@@ -93,7 +103,10 @@ function readCellNumberAs(s, decimal) {
  * Used by the formula ops, whose math is never floating point (RULED #93).
  */
 function readCellDecimal(s, decimal) {
-  if (readCellNumberAs(s, decimal) === null) return null;
+  return readCellNumberAs(s, decimal) === null ? null : exactDecimal(s, decimal);
+}
+/** `readCellDecimal` for a cell already known to read as a number; null = over FORMULA_MAX_DIGITS. */
+function exactDecimal(s, decimal) {
   const t = s.trim();
   let a = t[0] === "+" || t[0] === "-" ? 1 : 0;
   if ("$€£".includes(t[a] ?? "x")) a++;
@@ -724,56 +737,362 @@ export function signedProblem(rule, c) {
 // --- tables ------------------------------------------------------------------
 
 /**
+ * One cell of the office form, read once: its text, and its kind when the kind has to be remembered (number, date and the
+ * NO_ANSWER kinds; text, bool, error and empty are plain strings from here on). Null = not a valid cell.
+ * @param {any} x @returns {{text: string, kind: string|undefined}|null}
+ */
+function typedCell(x) {
+  if (!isNonArrayObject(x)) return null;
+  const text = x.text;
+  const kind = x.kind;
+  if (typeof text !== "string" || !CELL_KINDS.includes(kind)) return null;
+  const held = Object.hasOwn(NO_ANSWER, kind);
+  if ((held || kind === "empty") && text !== "") return null;
+  if (kind === "number" && (text.trim() === "" || !Number.isFinite(Number(text)))) return null;
+  return { text, kind: held || kind === "number" || kind === "date" ? kind : undefined };
+}
+
+/**
  * Copy a caller table ONCE into a plain frozen-shape snapshot (a hostile getter, Proxy or later mutation cannot change what
  * the check reads). Structural trouble = Stop table-invalid; over the size caps = Big (red).
- * @returns {{header: string[], rows: {rowNumber:number, cells:string[]}[], byRow: Map<number, any>}}
+ * RULED #97: a cell is a string or `{ text, kind }`; `headerRow`, when given, puts the blank rows back and allows any header names.
+ * Only a table holding a remembered kind carries more: `row.kinds` (sparse), `chars`, and `held` for a NO_ANSWER cell.
+ * @returns {{header: string[], rows: {rowNumber:number, cells:string[], kinds?: string[]}[], byRow: Map<number, any>, chars?: number, held?: true}}
  */
 export function snapshotTable(raw, name) {
   try {
     if (!isNonArrayObject(raw)) throw new Stop("table-invalid", `table ${clip(name)} is missing or not an object`);
     const header = raw.header;
     const rows = raw.rows;
+    const headerRow = raw.headerRow;
     if (!Array.isArray(header) || !Array.isArray(rows)) throw new Stop("table-invalid", `table ${clip(name)} needs header and rows arrays`);
+    if (headerRow !== undefined && (!isInt(headerRow) || headerRow < 1)) throw new Stop("table-invalid", `table ${clip(name)}: headerRow must be an integer >= 1`);
     const hl = header.length;
     const rl = rows.length;
     if (hl === 0) throw new Stop("table-invalid", `table ${clip(name)} has no header`);
     if (hl > TABLE_MAX_CELLS || hl * rl > TABLE_MAX_CELLS) throw new Big(hl * rl, TABLE_MAX_CELLS, "cells");
     let chars = 0;
+    let remembered = false;
+    let held = false;
     const h = new Array(hl);
     for (let i = 0; i < hl; i++) {
-      const s = header[i];
-      if (typeof s !== "string") throw new Stop("table-invalid", `table ${clip(name)}: header ${i} is not a string`);
+      let s = header[i];
+      if (typeof s !== "string") {
+        const c = typedCell(s);
+        if (c === null) throw new Stop("table-invalid", `table ${clip(name)}: header ${i} is not a string`);
+        s = c.text; // a header is a name: its kind changes nothing, and a merged or no-result header is an empty name
+      }
       chars += s.length;
       h[i] = s;
     }
-    if (new Set(h).size !== hl) throw new Stop("table-invalid", `table ${clip(name)} has a duplicate header`);
-    const out = new Array(rl);
+    if (headerRow === undefined && new Set(h).size !== hl) throw new Stop("table-invalid", `table ${clip(name)} has a duplicate header`);
+    let out = new Array(rl);
     const byRow = new Map();
-    let last = 1;
+    let last = headerRow ?? 1;
     for (let r = 0; r < rl; r++) {
       const row = rows[r];
       if (!isNonArrayObject(row)) throw new Stop("table-invalid", `table ${clip(name)}: row ${r} is not an object`);
       const rn = row.rowNumber;
       const cs = row.cells;
-      if (!isInt(rn) || rn < 2 || rn <= last) throw new Stop("table-invalid", `table ${clip(name)}: row ${r} rowNumber must be an integer >= 2, strictly increasing`);
+      if (!isInt(rn) || rn < 2 || rn <= last) throw new Stop("table-invalid", `table ${clip(name)}: row ${r} rowNumber must be an integer >= 2, strictly increasing${headerRow === undefined ? "" : ", after headerRow"}`);
       if (!Array.isArray(cs) || cs.length !== hl) throw new Stop("table-invalid", `table ${clip(name)}: row ${rn} is ragged (needs ${hl} cells)`);
       const cells = new Array(hl);
+      let kinds;
       for (let i = 0; i < hl; i++) {
-        const s = cs[i];
-        if (typeof s !== "string") throw new Stop("table-invalid", `table ${clip(name)}: row ${rn} cell ${i} is not a string`);
+        let s = cs[i];
+        if (typeof s !== "string") {
+          const c = typedCell(s);
+          if (c === null) throw new Stop("table-invalid", `table ${clip(name)}: row ${rn} cell ${i} is not a string`);
+          s = c.text;
+          if (c.kind !== undefined) {
+            (kinds ??= new Array(hl))[i] = c.kind;
+            remembered = true;
+            held ||= Object.hasOwn(NO_ANSWER, c.kind);
+          }
+        }
         chars += s.length;
         cells[i] = s;
       }
       if (chars > TABLE_MAX_CHARS) throw new Big(chars, TABLE_MAX_CHARS, "chars");
       last = rn;
-      const e = { rowNumber: rn, cells };
+      const e = kinds === undefined ? { rowNumber: rn, cells } : { rowNumber: rn, cells, kinds };
       out[r] = e;
       byRow.set(rn, e);
     }
-    return { header: h, rows: out, byRow };
+    if (headerRow !== undefined && rl > 0 && last - headerRow > rl) {
+      // put the blank rows back (so a sheet and its CSV count alike); the size is checked before anything is built
+      const total = last - headerRow;
+      if (total * hl > TABLE_MAX_CELLS) throw new Big(total * hl, TABLE_MAX_CELLS, "cells");
+      const blank = new Array(hl).fill(""); // shared: nothing writes to a snapshot's cells
+      const all = new Array(total);
+      for (let j = 0; j < total; j++) {
+        const rn = headerRow + 1 + j;
+        let e = byRow.get(rn);
+        if (e === undefined) byRow.set(rn, (e = { rowNumber: rn, cells: blank }));
+        all[j] = e;
+      }
+      out = all;
+    }
+    return { header: h, rows: out, byRow, ...(remembered ? { chars } : {}), ...(held ? { held: /** @type {true} */ (true) } : {}) };
   } catch (e) {
     if (e instanceof Stop || e instanceof Big) throw e;
     throw new Stop("table-invalid", `table ${clip(name)} is unreadable`);
+  }
+}
+
+const PLAIN_NUMBER = /^-?\d+(\.\d+)?$/;
+/** A number cell's text in a column's style. Any other way of writing it (1e-7, 1e+21, " 5 ") means the number `Number` reads. */
+function numberText(s, comma) {
+  const t = PLAIN_NUMBER.test(s) ? s : plainDecimal(Number(s));
+  return comma ? t.replace(".", ",") : t;
+}
+/** A date cell's text in a column's signed format: only a plain real YYYY-MM-DD day is rewritten (a time stays, and is unreadable). */
+function dateText(s, format) {
+  const m = RE_ISO.exec(s);
+  if (m === null || format === undefined || realDay(+m[1], +m[2], +m[3]) === null) return s;
+  const [, y, mo, d] = m;
+  if (format === "DD/MM/YYYY") return `${d}/${mo}/${y}`;
+  if (format === "MM/DD/YYYY") return `${mo}/${d}/${y}`;
+  if (format === "D MMM YYYY") return `${+d} ${MONTHS[+mo - 1][0].toUpperCase()}${MONTHS[+mo - 1].slice(1)} ${y}`;
+  return s;
+}
+
+/**
+ * RULED #97, the ONE step from a snapshot to the strings a check reads, for its signed `dateFormats` and `decimals`: checks, grading,
+ * `cellsAnswer`, `formulaRows` and `tableText` all call this. A table with nothing to rewrite (every plain string table) comes back
+ * as the same object. `held` is what a NO_ANSWER cell becomes.
+ * @param {any} t a snapshot @param {any[]|undefined} dateFormats @param {any[]|undefined} decimals @param {string} held
+ */
+function textTable(t, dateFormats, decimals, held) {
+  if (t.chars === undefined) return t;
+  const formats = new Map((dateFormats ?? []).map((e) => [e.column, e.format]));
+  const commas = new Set((decimals ?? []).filter((e) => e.decimal === ",").map((e) => e.column));
+  const format = t.header.map((h) => formats.get(h));
+  const comma = t.header.map((h) => commas.has(h));
+  let chars = t.chars;
+  const byRow = new Map();
+  const rows = t.rows.map((r) => {
+    let e = r;
+    if (r.kinds !== undefined) {
+      const cells = r.cells.slice();
+      r.kinds.forEach((kind, i) => {
+        if (kind !== "number" && kind !== "date") cells[i] = held;
+        else {
+          cells[i] = kind === "number" ? numberText(r.cells[i], comma[i]) : dateText(r.cells[i], format[i]);
+          chars += cells[i].length - r.cells[i].length;
+        }
+      });
+      // the character cap holds for the text too: a number written out can be far longer than it was
+      if (chars > TABLE_MAX_CHARS) throw new Big(chars, TABLE_MAX_CHARS, "chars");
+      e = { rowNumber: r.rowNumber, cells };
+    }
+    byRow.set(e.rowNumber, e);
+    return e;
+  });
+  return { header: t.header, rows, byRow };
+}
+
+/** The column-bearing fields of a signed check, in COLUMN_FIELDS order: [{ field: "where[1].column", column, row? }]. `c` is a snapshot. */
+export function columnRefs(c) {
+  /** @type {{field: string, column: string, row?: number}[]} */
+  const out = [];
+  for (const [k, at] of Object.entries(COLUMN_FIELDS)) {
+    const v = c[k];
+    if (v === undefined) continue;
+    if (at === "self") {
+      if (typeof v === "string") out.push({ field: k, column: v }); // `b` may be { const }: not a column
+    } else if (at === "self.column") {
+      if (isNonArrayObject(v) && typeof v.column === "string") out.push({ field: `${k}.column`, column: v.column, ...(isInt(v.row) ? { row: v.row } : {}) });
+    } else if (k === "where" && isNonArrayObject(v)) { // a formula tree (RULED #93)
+      walkFormula(v, (node, path) => {
+        for (const f of ["col", "column"]) if (node !== null && typeof node[f] === "string") out.push({ field: `${path}.${f}`, column: node[f] });
+      });
+    } else if (at === "each.column" && Array.isArray(v)) {
+      v.forEach((e, i) => {
+        if (isNonArrayObject(e) && typeof e.column === "string") out.push({ field: `${k}[${i}].column`, column: e.column });
+      });
+    }
+    // `columns` ("each", diff onlyColumnsChanged) names no header the engine reads: it is not checked
+  }
+  return out;
+}
+
+/**
+ * RULED #97: the NO_ANSWER cells a check reads, per kind in NO_ANSWER order and in table order, or null when there are none. A check
+ * reads its columns' cells in the rows in range; a `from` / `to` / `cell` address only its own cell; a diff every column of both
+ * tables (its row ops only the key column), and each of a diff's cells names its table in `side`, the before table's first. Found
+ * before any claim is read or anything is computed.
+ * @param {string} rule @param {any} c a validated check @param {any[]} tables the snapshots it reads
+ * @returns {{kind: string, bad: {row: number, column: string, side?: "before"|"after"}[]}[]|null}
+ */
+function heldCells(rule, c, tables) {
+  if (!tables.some((t) => t.held)) return null;
+  const found = new Map(Object.keys(NO_ANSWER).map((k) => [k, /** @type {{row: number, column: string, side?: "before"|"after"}[]} */ ([])]));
+  const scan = (t, rows, cols, side) => {
+    for (const r of rows) {
+      if (r.kinds === undefined) continue;
+      for (const i of cols) found.get(r.kinds[i])?.push({ row: r.rowNumber, column: t.header[i], ...(side === undefined ? {} : { side }) });
+    }
+  };
+  const inOrder = (cols) => [...new Set(cols)].sort((a, b) => a - b);
+  if (rule === "diff") {
+    const keyOnly = c.op === "rowsAdded" || c.op === "rowsDeleted";
+    tables.forEach((t, n) => scan(t, t.rows, keyOnly ? [colIdx(t, c.keyColumn)] : t.header.map((_, i) => i), n === 0 ? "before" : "after"));
+  } else {
+    const [t] = tables;
+    const refs = columnRefs(c);
+    const cells = refs.filter((r) => r.row !== undefined);
+    if (cells.length === 0) scan(t, scoped(t, c), inOrder(refs.map((r) => colIdx(t, r.column))));
+    else {
+      const at = new Map(); // row -> column indexes
+      for (const r of cells) (at.get(r.row) ?? at.set(r.row, []).get(r.row)).push(colIdx(t, r.column));
+      if ([...at.keys()].some((row) => !t.byRow.has(row))) return null; // the evaluator stops: the row is not in the table
+      for (const row of [...at.keys()].sort((a, b) => a - b)) scan(t, [t.byRow.get(row)], inOrder(at.get(row)));
+    }
+  }
+  const out = [...found].filter(([, bad]) => bad.length).map(([k, bad]) => ({ kind: NO_ANSWER[k].gap, bad }));
+  return out.length ? out : null;
+}
+
+/**
+ * RULED #98: the cells of a column the check reads AS TEXT whose number or date is written another way than the text they are compared
+ * with, so the compare would silently miss (`couldBe`, rubric-written.js). Rows in range; never for a diff. A signed literal and a
+ * phrase name the stored number or date cells; a column compared with itself names the text cells. A signed `decimals` or
+ * `dateFormats` entry for the column settles how a text is read. Of a diff, only `newColumnRule`'s `where`, on the after table.
+ * Found after `heldCells`, before any claim is read or anything is computed. A table with no number or date cell costs nothing.
+ * @param {string} rule @param {any} c a validated check @param {any} t the snapshot (kinds) @param {any} text its strings, as the evaluators see them
+ * @returns {{kind: string, bad: {row: number, column: string, side?: "before"|"after"}[]}[]|null}
+ */
+function writtenCells(rule, c, t, text) {
+  if ((rule === "diff" && c.op !== "newColumnRule") || t.chars === undefined) return null;
+  const literals = []; // [column, signed text]
+  const phrases = []; // [column, signed phrase]
+  if (Array.isArray(c.where)) {
+    for (const w of c.where) if (w.cmp === "equals") literals.push([w.column, w.value]);
+  } else if (c.where !== undefined) {
+    walkFormula(c.where, (node) => {
+      if (node?.op === "equals") literals.push([node.col, node.text]);
+      else if (node?.op === "containsPhrase") phrases.push([node.col, node.phrase]);
+    });
+  }
+  if (c.op === "found" && c.valueKind !== "number") literals.push([c.column, c.needle]);
+  if (c.op === "lookup") literals.push([c.keyColumn, c.keyValue]);
+  // the column an op compares with itself, as text
+  const own = c.op === "noDuplicates" || c.op === "duplicates" || (c.op === "uniqueCount" && c.valueKind !== "number") ? c.column
+    : c.op === "groupTotals" ? c.groupColumn
+    : c.op === "rows" && c.valueKind !== "number" ? c.keyColumn
+    : undefined;
+
+  const rows = scoped(t, c);
+  const columns = new Map(); // column index -> { stored: its number and date cells, plain: its other non-blank cells }
+  const read = (name) => {
+    const i = colIdx(t, name);
+    let col = columns.get(i);
+    if (col === undefined) {
+      col = { i, stored: [], plain: [] };
+      for (const r of rows) {
+        const kind = r.kinds?.[i];
+        const s = text.byRow.get(r.rowNumber).cells[i];
+        if (kind === "number" || kind === "date") col.stored.push({ row: r.rowNumber, ...storedCell(kind, r.cells[i], s) });
+        else if (!isBlank(s)) col.plain.push({ row: r.rowNumber, s });
+      }
+      columns.set(i, col);
+    }
+    return col;
+  };
+  /** `writtenReadings` of a text compared with column `name`, under what the check signs for that column. */
+  const readingsOf = (name, s) => {
+    const format = (c.dateFormats ?? []).find((e) => e.column === name)?.format;
+    const day = format === undefined ? null : readCellDate(s, format);
+    return writtenReadings(s, (c.decimals ?? []).find((e) => e.column === name)?.decimal, day === null ? null : dayToIso(day));
+  };
+  const width = t.header.length;
+  const found = new Set(); // row * width + column, so sorting gives table order
+  const flag = (col, cell) => found.add(cell.row * width + col.i);
+
+  for (const [name, literal] of literals) {
+    const col = read(name);
+    if (col.stored.length === 0) continue;
+    // `found` asks only whether some cell is the needle: when one is, "true" is right whatever else the column holds
+    if (c.op === "found" && (col.stored.some((x) => x.s === literal) || col.plain.some((x) => x.s === literal))) continue;
+    const readings = readingsOf(name, literal);
+    for (const cell of col.stored) if (couldBe(readings, cell)) flag(col, cell);
+  }
+  for (const [name, phrase] of phrases) {
+    const col = read(name);
+    if (col.stored.length === 0) continue;
+    // containsPhrase matches folded (case, NFC, spaces), so "the same spelling" does too
+    const readings = readingsOf(name, phrase);
+    const folded = foldCarry(phrase);
+    const plain = decOf(c, name) === "," ? /^(0|[1-9]\d*)(,\d+)?$/ : /^(0|[1-9]\d*)(\.\d+)?$/;
+    const format = (c.dateFormats ?? []).find((e) => e.column === name)?.format ?? "YYYY-MM-DD";
+    const other = (readings.numbers.length > 0 && !plain.test(phrase) && col.stored.some((x) => x.v !== undefined))
+      || (readings.dates.length > 0 && readCellDate(phrase, format) === null && col.stored.some((x) => x.v === undefined));
+    if (other || col.stored.some((cell) => couldBe(readings, cell) && (cell.folded ??= foldCarry(cell.s)) !== folded)) {
+      for (const cell of col.stored) flag(col, cell);
+    }
+  }
+  if (own !== undefined) {
+    const col = read(own);
+    if (col.stored.length > 0) {
+      const has = writtenIndex(col.stored);
+      for (const cell of col.plain) if (has(readingsOf(own, cell.s))) flag(col, cell);
+    }
+  }
+  if (found.size === 0) return null;
+  const side = rule === "diff" ? { side: /** @type {const} */ ("after") } : {};
+  const bad = [...found].sort((a, b) => a - b).map((at) => ({ row: Math.floor(at / width), column: t.header[at % width], ...side }));
+  return [{ kind: WRITTEN, bad }];
+}
+
+/**
+ * The tables a validated check reads, as the evaluators see them (name -> table of strings), or the cells that give it no answer.
+ * @param {string} rule @param {any} c @param {(name: string) => any} table returns a snapshot or throws Stop/Big
+ */
+function readTables(rule, c, table) {
+  const names = rule === "diff" ? [c.before, c.after] : [c.table];
+  const tables = names.map((n) => table(n));
+  // a diff matches columns by name: a repeated name (allowed with headerRow) has no partner
+  if (rule === "diff") tables.forEach((t, i) => { if (new Set(t.header).size !== t.header.length) throw new Stop("table-invalid", `table ${clip(names[i])} has a duplicate header`); });
+  const held = heldCells(rule, c, tables);
+  if (held !== null) return { held };
+  const strings = tables.map((t) => textTable(t, c.dateFormats, c.decimals, NOT_BLANK));
+  const n = rule === "diff" ? 1 : 0; // a diff's `where` (newColumnRule) reads the after table
+  const written = writtenCells(rule, c, tables[n], strings[n]);
+  if (written !== null) return { held: written };
+  return { held: null, tables: new Map(strings.map((t, i) => [names[i], t])) };
+}
+
+/**
+ * The body of `tableText` (rubric.js, RULED #97): `o` = { dateFormats?, decimals? }, already copied. Never throws.
+ * @param {any} table @param {any} o
+ * @returns {any}
+ */
+export function tableTextOf(table, o) {
+  try {
+    const badFormats = { ok: false, kind: "check-invalid" };
+    if (o.dateFormats !== undefined) checkDateFormats(o.dateFormats, "dateFormats");
+    if (o.decimals !== undefined) checkDecimals(o.decimals, "decimals");
+    const dated = new Set((o.dateFormats ?? []).map((e) => e.column));
+    if ((o.decimals ?? []).some((e) => dated.has(e.column))) return badFormats; // a column is read one way
+    try {
+      const t = snapshotTable(table, "table");
+      for (const e of [...(o.dateFormats ?? []), ...(o.decimals ?? [])]) {
+        try {
+          colIdx(t, e.column);
+        } catch {
+          return badFormats;
+        }
+      }
+      const text = textTable(t, o.dateFormats, o.decimals, "");
+      const lists = Object.fromEntries(Object.values(NO_ANSWER).map((k) => [k.list, /** @type {any[]} */ ([])]));
+      for (const r of t.rows) r.kinds?.forEach((kind, i) => { if (Object.hasOwn(NO_ANSWER, kind)) lists[NO_ANSWER[kind].list].push({ row: r.rowNumber, column: t.header[i], index: i }); });
+      return { ok: true, header: t.header.slice(), rows: text.rows.map((r) => ({ rowNumber: r.rowNumber, cells: r.cells.slice() })), ...lists };
+    } catch (e) {
+      return e instanceof Big ? { ok: false, kind: e.kind, measured: e.measured, limit: e.limit } : { ok: false, kind: "table-invalid" };
+    }
+  } catch {
+    return { ok: false, kind: "check-invalid" };
   }
 }
 
@@ -784,6 +1103,7 @@ function clip(s, n = CLIP) {
 function colIdx(t, name) {
   const i = t.header.indexOf(name);
   if (i < 0) throw new Stop("check-invalid", `column ${JSON.stringify(clip(name))} is not in the table`);
+  if (t.header.indexOf(name, i + 1) >= 0) throw new Stop("check-invalid", `column ${JSON.stringify(clip(name))} is in the table more than once`);
   return i;
 }
 const own = (o, k) => (o !== null && typeof o === "object" && Object.hasOwn(o, k) ? o[k] : undefined);
@@ -791,11 +1111,11 @@ const own = (o, k) => (o !== null && typeof o === "object" && Object.hasOwn(o, k
 // --- run context -------------------------------------------------------------
 
 function mkCtx() {
-  return { gaps: /** @type {any[]} */ ([]), unreadable: new Set(), expected: null, matches: /** @type {{rows: number[], unknown: number[], skipped?: object[]}|null} */ (null) };
+  return { gaps: /** @type {any[]} */ ([]), unreadable: new Set(), keep: UNREAD_KEEP, expected: null, matches: /** @type {{rows: number[], unknown: number[], skipped?: object[]}|null} */ (null) };
 }
 const UNREAD_KEEP = 100_000; // unreadable cells remembered per check (the gap shows 20; past this itemsTotal is a floor)
 function unread(ctx, cell) {
-  if (ctx.unreadable.size < UNREAD_KEEP) ctx.unreadable.add(cell);
+  if (ctx.unreadable.size < ctx.keep) ctx.unreadable.add(cell);
 }
 function gap(ctx, kind, items, more = {}) {
   /** @type {any} */
@@ -864,15 +1184,10 @@ function numbers(rows, i, col, ctx, dec) {
     if (isBlank(s)) continue;
     const v = readCellNumberAs(s, dec);
     if (v === null) unread(ctx, `${r.rowNumber}:${col}`);
-    else out.push({ row: r.rowNumber, v });
+    else out.push({ row: r.rowNumber, v, s });
   }
   return out;
 }
-const sumOf = (a) => {
-  let s = 0;
-  for (const x of a) s += x;
-  return s;
-};
 
 // --- tolerance -----------------------------------------------------------------
 
@@ -1087,6 +1402,15 @@ const columnOf = (cell) => cell.slice(cell.indexOf(":") + 1);
 /** A "row:column" cell as the { row, column, kind } item `formulaRows` (`bad`, `skipped`) and `full.matches` (`skipped`) hand out. */
 const unreadableItem = (cell) => ({ row: +cell.slice(0, cell.indexOf(":")), column: columnOf(cell), kind: /** @type {const} */ ("unreadable") });
 
+/** "row:column" cells by row, then by column as in the table (`idx`: column name -> index). */
+function inTableOrder(cells, idx) {
+  return [...cells].sort((x, y) => {
+    const a = unreadableItem(x);
+    const b = unreadableItem(y);
+    return a.row - b.row || /** @type {number} */ (idx.get(a.column)) - /** @type {number} */ (idx.get(b.column));
+  });
+}
+
 /** RULED #95: a cell that cannot be a number or a date in another format (no digit at all), or a spreadsheet's divide error. */
 const skippableCell = (s) => !/\p{N}/u.test(s) || s.trim() === "#DIV/0!";
 
@@ -1206,156 +1530,224 @@ function runFormula(t, plan) {
     const into = cells.every((cell) => reads.has(columnOf(cell))) ? skipped : badCells;
     for (const cell of cells) into.add(cell);
   }
-  const inTableOrder = (cells) => [...cells].sort((x, y) => {
-    const a = unreadableItem(x);
-    const b = unreadableItem(y);
-    return a.row - b.row || /** @type {number} */ (idx.get(a.column)) - /** @type {number} */ (idx.get(b.column));
-  });
-  return { rows, unknown, failed, agg, badCells: inTableOrder(badCells), divRows: [...divRows].sort((x, y) => x - y), skipped: skip ? inTableOrder(skipped).map(unreadableItem) : undefined };
+  return { rows, unknown, failed, agg, badCells: inTableOrder(badCells, idx), divRows: [...divRows].sort((x, y) => x - y), skipped: skip ? inTableOrder(skipped, idx).map(unreadableItem) : undefined };
 }
 
 // --- the cells ops ---------------------------------------------------------------------
+// One evaluator for grading and for `cellsAnswer` (RULED #96), in two steps per op:
+// - prepare (`cellsOp`): everything that happens before the claim is read (column lookups, conditions, the formula run);
+// - `compute()`: the op's math. It returns `grade(claim)`, which compares a claim and adds the gaps, and `answer()`, which
+//   returns `{ answer, blank, ... }` or, when there is no answer, `{ fail: { kind, ... } }`. Unreadable cells are in `ctx`.
+// `early(claim)` is the part of the claim check that runs before the math.
 
-function runCells(plan, env, ctx) {
-  const t = env.table(plan.table);
+/** The exact form of a number cell the float reader read as `v`; a cell too long for the exact reader enters as the double it reads as. */
+function sumCell(s, dec, v) {
+  const d = exactDecimal(s, dec);
+  if (d !== null) return d;
+  const t = plainDecimal(v);
+  const neg = t.charCodeAt(0) === 45;
+  return { .../** @type {{int: string, frac: string}} */ (parseGrammar(t, neg ? 1 : 0, t.length)), neg };
+}
+/** The exact sum {n, k} of `numbers()` entries. */
+function exactSum(entries, dec) {
+  const by = [];
+  for (const x of entries) addDecimal(by, sumCell(x.s, dec, x.v));
+  return joinDecimals(by);
+}
+const blankRows = (rows, i) => rows.filter((r) => isBlank(r.cells[i])).map((r) => r.rowNumber);
+
+function cellsOp(plan, t, ctx) {
   const op = plan.op;
   const def = OPS.cells[op];
-  const claimOf = (keys) => readClaim(env.claim(), keys, plan.claim);
   const col = () => colIdx(t, plan.column);
   const rows = scoped(t, plan);
   const tol = tolOf(plan, def);
   const scalar = (claim) => claimNumber(need(claim, "value"));
   const matched = (conds) => rows.filter((r) => matchRow(r, conds, ctx));
+  /** An op whose whole answer is one exact number: no float tolerance, no failure of its own. */
+  const exact = (value, blank = []) => ({
+    grade: (claim) => compareScalar(ctx, scalar(claim), value, 0, false),
+    answer: () => ({ answer: { value }, blank }),
+  });
+  const value = (compute) => ({ keys: ["value"], compute });
 
   switch (op) {
     case "count": case "countEmpty": {
       const i = col();
-      const claim = claimOf(["value"]);
-      const a = rows.filter((r) => isBlank(r.cells[i]) === (op === "countEmpty")).length;
-      compareScalar(ctx, scalar(claim), a, 0, false);
-      return;
+      return value(() => exact(rows.filter((r) => isBlank(r.cells[i]) === (op === "countEmpty")).length, op === "count" ? blankRows(rows, i) : []));
     }
     case "rowCount":
-      compareScalar(ctx, scalar(claimOf(["value"])), rows.length, 0, false);
-      return;
+      return value(() => exact(rows.length));
     case "countIf": {
       const conds = compileConds(t, plan);
-      const claim = claimOf(["value"]);
-      compareScalar(ctx, scalar(claim), matched(conds).length, 0, false);
-      return;
+      return value(() => ({
+        // the claim value is checked BEFORE the rows are matched: a bad claim lists no unreadable cell (as since ruling #67)
+        grade(claim) {
+          const c = scalar(claim);
+          compareScalar(ctx, c, matched(conds).length, 0, false);
+        },
+        answer: () => ({ answer: { value: matched(conds).length }, blank: [] }),
+      }));
     }
     case "sum": case "sumIf": case "average": case "averageIf": case "median": case "min": case "max": {
       const i = col();
       const conds = compileConds(t, plan);
-      const claim = claimOf(["value"]);
-      const vs = numbers(conds.length ? matched(conds) : rows, i, plan.column, ctx, decOf(plan, plan.column)).map((x) => x.v);
-      const c = scalar(claim);
-      if (op === "sum" || op === "sumIf") return compareScalar(ctx, c, sumOf(vs), tol, true);
-      if (!vs.length) return gap(ctx, "no-values");
-      let a;
-      if (op === "average" || op === "averageIf") a = sumOf(vs) / vs.length;
-      else if (op === "min") a = vs.reduce((x, y) => (y < x ? y : x));
-      else if (op === "max") a = vs.reduce((x, y) => (y > x ? y : x));
-      else {
-        const s = Float64Array.from(vs).sort();
-        a = s.length % 2 ? s[(s.length - 1) / 2] : s[s.length / 2 - 1] / 2 + s[s.length / 2] / 2; // halve first: the plain sum can overflow when the mean does not
-      }
-      return compareScalar(ctx, c, a, tol, true);
+      return value(() => {
+        const base = conds.length ? matched(conds) : rows;
+        const dec = decOf(plan, plan.column);
+        const entries = numbers(base, i, plan.column, ctx, dec);
+        const vs = entries.map((x) => x.v);
+        const none = !vs.length && op !== "sum" && op !== "sumIf";
+        let a = NaN;
+        if (op === "sum" || op === "sumIf") a = decimalNumber(exactSum(entries, dec));
+        else if (none) a = NaN;
+        else if (op === "average" || op === "averageIf") {
+          const s = exactSum(entries, dec);
+          a = ratioNumber(s.n, BigInt(vs.length) * 10n ** BigInt(s.k));
+        } else if (op === "min") a = vs.reduce((x, y) => (y < x ? y : x));
+        else if (op === "max") a = vs.reduce((x, y) => (y > x ? y : x));
+        else if (vs.length % 2) a = Float64Array.from(vs).sort()[vs.length >> 1];
+        else { // the exact mean of the middle two cells' text; cells that read as the same double keep sheet order (the sort is stable)
+          const byValue = [...entries].sort((x, y) => x.v - y.v);
+          const two = exactSum(byValue.slice(vs.length / 2 - 1, vs.length / 2 + 1), dec);
+          a = ratioNumber(two.n, 2n * 10n ** BigInt(two.k));
+        }
+        return {
+          grade(claim) {
+            const c = scalar(claim);
+            if (none) return gap(ctx, "no-values");
+            compareScalar(ctx, c, a, tol, true);
+          },
+          answer() {
+            if (none) return { fail: { kind: "no-values" } };
+            if (!Number.isFinite(a)) return { fail: { kind: "value-overflow" } };
+            return { answer: { value: a }, blank: blankRows(base, i) };
+          },
+        };
+      });
     }
     case "found": {
       const i = col();
-      const claim = claimOf(["value"]);
-      const kind = plan.valueKind ?? "text";
-      const dec = decOf(plan, plan.column);
-      const want = kind === "number" ? readCellNumberAs(plan.needle, dec) : null;
-      let hit = false;
-      for (const r of rows) {
-        const s = r.cells[i];
-        if (kind !== "number") {
-          if (s === plan.needle) { hit = true; break; }
-          continue;
+      return value(() => {
+        const kind = plan.valueKind ?? "text";
+        const dec = decOf(plan, plan.column);
+        const want = kind === "number" ? readCellNumberAs(plan.needle, dec) : null;
+        let hit = false;
+        for (const r of rows) {
+          const s = r.cells[i];
+          if (kind !== "number") {
+            if (s === plan.needle) { hit = true; break; }
+            continue;
+          }
+          if (isBlank(s)) continue;
+          const v = readCellNumberAs(s, dec);
+          if (v === null) unread(ctx, `${r.rowNumber}:${plan.column}`);
+          else if (v === want) hit = true;
         }
-        if (isBlank(s)) continue;
-        const v = readCellNumberAs(s, dec);
-        if (v === null) unread(ctx, `${r.rowNumber}:${plan.column}`);
-        else if (v === want) hit = true;
-      }
-      const c = need(claim, "value");
-      if (typeof c !== "boolean") throw new Bad("claim-malformed", "value");
-      expect(ctx, "value", hit);
-      if (c !== hit) gap(ctx, "value-mismatch", undefined, { measured: String(c) });
-      return;
+        return {
+          grade(claim) {
+            const c = need(claim, "value");
+            if (typeof c !== "boolean") throw new Bad("claim-malformed", "value");
+            expect(ctx, "value", hit);
+            if (c !== hit) gap(ctx, "value-mismatch", undefined, { measured: String(c) });
+          },
+          answer: () => ({ answer: { value: hit }, blank: [] }),
+        };
+      });
     }
     case "lookup": {
       const i = col();
       const k = colIdx(t, plan.keyColumn);
       const kind = plan.valueKind;
       const fmt = kind === "date" ? fmtOf(plan, plan.column) : null;
-      const claim = claimOf(["value"]);
-      const hits = rows.filter((r) => r.cells[k] === plan.keyValue);
-      if (hits.length !== 1) return gap(ctx, "lookup-not-unique", undefined, { measured: hits.length });
-      const cell = hits[0].cells[i];
-      const c = need(claim, "value");
-      if (kind === "number") {
-        const n = readCellNumberAs(cell, decOf(plan, plan.column));
-        if (n === null) return gap(ctx, "lookup-unreadable", [hits[0].rowNumber]);
-        return compareScalar(ctx, claimNumber(c), n, tol, true);
-      }
-      if (kind === "date") {
-        const d = readCellDate(cell, fmt);
-        if (d === null) return gap(ctx, "lookup-unreadable", [hits[0].rowNumber]);
-        const cd = readCellDate(c, fmt);
-        if (cd === null) throw new Bad("claim-malformed", "date");
-        expect(ctx, "value", cell);
-        if (cd !== d) gap(ctx, "value-mismatch", undefined, { measured: clip(String(c)) });
-        return;
-      }
-      if (typeof c !== "string") throw new Bad("claim-malformed", "value");
-      expect(ctx, "value", cell);
-      if (c !== cell) gap(ctx, "value-mismatch", undefined, { measured: clip(c) });
-      return;
+      return value(() => {
+        const hits = rows.filter((r) => r.cells[k] === plan.keyValue);
+        const one = hits.length === 1;
+        const cell = one ? hits[0].cells[i] : "";
+        let read = null; // the number or day of the cell; a text cell is taken as it is
+        if (one && kind === "number") read = readCellNumberAs(cell, decOf(plan, plan.column));
+        else if (one && kind === "date") read = readCellDate(cell, fmt);
+        const unreadable = one && (kind === "number" || kind === "date") && read === null;
+        return {
+          grade(claim) {
+            if (!one) return gap(ctx, "lookup-not-unique", undefined, { measured: hits.length });
+            const c = need(claim, "value");
+            if (unreadable) return gap(ctx, "lookup-unreadable", [hits[0].rowNumber]);
+            if (kind === "number") return compareScalar(ctx, claimNumber(c), read, tol, true);
+            if (kind === "date") {
+              const cd = readCellDate(c, fmt);
+              if (cd === null) throw new Bad("claim-malformed", "date");
+              expect(ctx, "value", cell);
+              if (cd !== read) gap(ctx, "value-mismatch", undefined, { measured: clip(String(c)) });
+              return;
+            }
+            if (typeof c !== "string") throw new Bad("claim-malformed", "value");
+            expect(ctx, "value", cell);
+            if (c !== cell) gap(ctx, "value-mismatch", undefined, { measured: clip(c) });
+          },
+          answer() {
+            if (!one) return { fail: { kind: "lookup-not-unique", measured: hits.length } };
+            if (unreadable) return { fail: { kind: "lookup-unreadable", rows: [hits[0].rowNumber] } };
+            return { answer: { value: kind === "number" ? read : cell }, blank: [] };
+          },
+        };
+      });
     }
     case "rows": {
       const conds = compileConds(t, plan);
       const kcol = plan.keyColumn !== undefined ? colIdx(t, plan.keyColumn) : -1;
-      const claim = claimOf(["rows", "keys"]);
-      const trueRows = matched(conds);
-      const nums = trueRows.map((r) => r.rowNumber);
-      expectRows(ctx, "rows", nums);
-      // Both forms in one claim is ambiguous (the old code graded rows and ignored keys): red, pointing at the second field.
-      if (claim.rows !== undefined && claim.keys !== undefined) throw new Bad("claim-malformed", "keys");
-      if (claim.rows !== undefined) return compareRowSets(ctx, claimRowList(claim.rows, "rows"), nums);
-      if (claim.keys === undefined) throw new Bad("claim-missing", "rows|keys");
-      if (kcol < 0) throw new Bad("claim-malformed", "keys");
-      const number = plan.valueKind === "number";
-      const kdec = decOf(plan, plan.keyColumn);
-      const pool = new Map(); // key -> count among the true rows
-      const poolRows = new Map();
-      for (const r of trueRows) {
-        const s = r.cells[kcol];
-        const key = number ? readCellNumberAs(s, kdec) : s;
-        if (key === null) { unread(ctx, `${r.rowNumber}:${plan.keyColumn}`); continue; }
-        pool.set(key, (pool.get(key) ?? 0) + 1);
-        (poolRows.get(key) ?? poolRows.set(key, []).get(key)).push(r.rowNumber);
-      }
-      const extra = [];
-      for (const k of claim.keys) {
-        const key = number ? claimNumber(k) : k;
-        if (!number && typeof key !== "string") throw new Bad("claim-malformed", "keys");
-        const n = pool.get(key) ?? 0;
-        if (n > 0) pool.set(key, n - 1);
-        else extra.push(clip(String(key)));
-      }
-      const missing = [];
-      for (const [key, n] of pool) {
-        if (n <= 0) continue;
-        const rs = poolRows.get(key);
-        for (let j = rs.length - n; j < rs.length; j++) missing.push(rs[j]);
-      }
-      missing.sort((a, b) => a - b);
-      if (missing.length) gap(ctx, "rows-missing", missing);
-      if (extra.length) gap(ctx, "keys-extra", extra);
-      return;
+      return {
+        keys: ["rows", "keys"],
+        compute() {
+          const trueRows = matched(conds);
+          const nums = trueRows.map((r) => r.rowNumber);
+          const number = plan.valueKind === "number";
+          const kdec = decOf(plan, plan.keyColumn);
+          /** The key of a matching row; null (and listed unreadable) when valueKind is number and the cell is not one. */
+          const keyOf = (r) => {
+            const s = r.cells[kcol];
+            const key = number ? readCellNumberAs(s, kdec) : s;
+            if (key === null) unread(ctx, `${r.rowNumber}:${plan.keyColumn}`);
+            return key;
+          };
+          return {
+            grade(claim) {
+              expectRows(ctx, "rows", nums);
+              // Both forms in one claim is ambiguous (the old code graded rows and ignored keys): red, pointing at the second field.
+              if (claim.rows !== undefined && claim.keys !== undefined) throw new Bad("claim-malformed", "keys");
+              if (claim.rows !== undefined) return compareRowSets(ctx, claimRowList(claim.rows, "rows"), nums);
+              if (claim.keys === undefined) throw new Bad("claim-missing", "rows|keys");
+              if (kcol < 0) throw new Bad("claim-malformed", "keys");
+              const pool = new Map(); // key -> count among the true rows
+              const poolRows = new Map();
+              for (const r of trueRows) {
+                const key = keyOf(r);
+                if (key === null) continue;
+                pool.set(key, (pool.get(key) ?? 0) + 1);
+                (poolRows.get(key) ?? poolRows.set(key, []).get(key)).push(r.rowNumber);
+              }
+              const extra = [];
+              for (const k of claim.keys) {
+                const key = number ? claimNumber(k) : k;
+                if (!number && typeof key !== "string") throw new Bad("claim-malformed", "keys");
+                const n = pool.get(key) ?? 0;
+                if (n > 0) pool.set(key, n - 1);
+                else extra.push(clip(String(key)));
+              }
+              const missing = [];
+              for (const [key, n] of pool) {
+                if (n <= 0) continue;
+                const rs = poolRows.get(key);
+                for (let j = rs.length - n; j < rs.length; j++) missing.push(rs[j]);
+              }
+              missing.sort((a, b) => a - b);
+              if (missing.length) gap(ctx, "rows-missing", missing);
+              if (extra.length) gap(ctx, "keys-extra", extra);
+            },
+            answer: () => ({ answer: { rows: nums, ...(kcol < 0 ? {} : { keys: trueRows.map(keyOf) }) }, blank: [] }),
+          };
+        },
+      };
     }
     case "topN": {
       const i = col();
@@ -1363,157 +1755,215 @@ function runCells(plan, env, ctx) {
       const n = plan.n;
       const order = plan.order ?? "desc";
       const ties = plan.ties ?? "any";
-      const claim = claimOf(["rows", "values"]);
-      // Both forms in one claim is ambiguous (the old code graded values and ignored rows): red claim-malformed pointing at the second field, before any other outcome.
-      if (claim.rows !== undefined && claim.values !== undefined) throw new Bad("claim-malformed", "values");
-      const vs = numbers(conds.length ? matched(conds) : rows, i, plan.column, ctx, decOf(plan, plan.column));
-      vs.sort((a, b) => (order === "desc" ? b.v - a.v : a.v - b.v));
-      if (vs.length < n) return gap(ctx, "fewer-than-n", undefined, { measured: vs.length });
-      const cut = vs[n - 1].v;
-      const better = vs.filter((x) => (order === "desc" ? x.v > cut : x.v < cut)).map((x) => x.row);
-      const tied = vs.filter((x) => x.v === cut).map((x) => x.row);
-      const need2 = n - better.length; // how many of the tied pool belong
-      expectRows(ctx, "rows", better);
-      expect(ctx, "tied", tied.length > need2 ? { rows: tied.slice(0, EXPECTED_ROWS), take: need2 } : null);
-      if (claim.values !== undefined) {
-        const cv = claim.values.map(claimNumber).sort((a, b) => (order === "desc" ? b - a : a - b));
-        const tv = vs.slice(0, n).map((x) => x.v);
-        if (cv.length !== n || cv.some((x, j) => !close(x, tv[j], tol, true))) gap(ctx, "topn-values-mismatch", undefined, { measured: cv.length, limit: n });
-        return;
-      }
-      if (claim.rows === undefined) throw new Bad("claim-missing", "rows|values");
-      const cr = claimRowList(claim.rows, "rows");
-      const S = new Set(cr);
-      const B = new Set(better);
-      const T = new Set(tied);
-      if (S.size !== cr.length) {
-        const seenRows = new Set();
-        const dupRows = [];
-        for (const r of cr) {
-          if (seenRows.has(r)) dupRows.push(r);
-          seenRows.add(r);
-        }
-        gap(ctx, "rows-duplicated", dupRows);
-      }
-      const miss = better.filter((r) => !S.has(r));
-      const other = [...S].filter((r) => !B.has(r) && !T.has(r));
-      const tiedIn = tied.filter((r) => S.has(r));
-      if (miss.length) gap(ctx, "rows-missing", miss);
-      if (other.length) gap(ctx, "rows-extra", other);
-      if (ties === "all") {
-        const mt = tied.filter((r) => !S.has(r));
-        if (mt.length) gap(ctx, "tied-rows-missing", mt);
-      } else if (tiedIn.length < need2) gap(ctx, "tied-rows-missing", undefined, { measured: tiedIn.length, limit: need2 });
-      else if (tiedIn.length > need2) gap(ctx, "rows-extra", tiedIn.slice(need2));
-      return;
+      return {
+        keys: ["rows", "values"],
+        // Both forms in one claim is ambiguous (the old code graded values and ignored rows): red claim-malformed pointing at the second field, before any other outcome.
+        early(claim) {
+          if (claim.rows !== undefined && claim.values !== undefined) throw new Bad("claim-malformed", "values");
+        },
+        compute() {
+          const base = conds.length ? matched(conds) : rows;
+          const vs = numbers(base, i, plan.column, ctx, decOf(plan, plan.column));
+          vs.sort((a, b) => (order === "desc" ? b.v - a.v : a.v - b.v));
+          const few = vs.length < n;
+          const cut = few ? NaN : vs[n - 1].v;
+          const better = vs.filter((x) => (order === "desc" ? x.v > cut : x.v < cut)).map((x) => x.row);
+          const tied = vs.filter((x) => x.v === cut).map((x) => x.row);
+          const need2 = n - better.length; // how many of the tied pool belong
+          const open = ties !== "all" && tied.length > need2; // the tie does not fit: which of the tied rows belong is free
+          const certain = open ? better : [...better, ...tied];
+          const values = few ? [] : vs.slice(0, n).map((x) => x.v);
+          return {
+            grade(claim) {
+              if (few) return gap(ctx, "fewer-than-n", undefined, { measured: vs.length });
+              expectRows(ctx, "rows", certain);
+              expect(ctx, "tied", open ? { rows: tied.slice(0, EXPECTED_ROWS), take: need2, ...(tied.length > EXPECTED_ROWS ? { rowsTotal: tied.length } : {}) } : null);
+              if (claim.values !== undefined) {
+                const cv = claim.values.map(claimNumber).sort((a, b) => (order === "desc" ? b - a : a - b));
+                if (cv.length !== n || cv.some((x, j) => !close(x, values[j], tol, true))) gap(ctx, "topn-values-mismatch", undefined, { measured: cv.length, limit: n });
+                return;
+              }
+              if (claim.rows === undefined) throw new Bad("claim-missing", "rows|values");
+              const cr = claimRowList(claim.rows, "rows");
+              const S = new Set(cr);
+              const B = new Set(better);
+              const T = new Set(tied);
+              if (S.size !== cr.length) {
+                const seenRows = new Set();
+                const dupRows = [];
+                for (const r of cr) {
+                  if (seenRows.has(r)) dupRows.push(r);
+                  seenRows.add(r);
+                }
+                gap(ctx, "rows-duplicated", dupRows);
+              }
+              const miss = better.filter((r) => !S.has(r));
+              const other = [...S].filter((r) => !B.has(r) && !T.has(r));
+              const tiedIn = tied.filter((r) => S.has(r));
+              if (miss.length) gap(ctx, "rows-missing", miss);
+              if (other.length) gap(ctx, "rows-extra", other);
+              if (ties === "all") {
+                const mt = tied.filter((r) => !S.has(r));
+                if (mt.length) gap(ctx, "tied-rows-missing", mt);
+              } else if (tiedIn.length < need2) gap(ctx, "tied-rows-missing", undefined, { measured: tiedIn.length, limit: need2 });
+              else if (tiedIn.length > need2) gap(ctx, "rows-extra", tiedIn.slice(need2));
+            },
+            answer() {
+              if (few) return { fail: { kind: "fewer-than-n", measured: vs.length, limit: n } };
+              return { answer: { rows: certain, values }, blank: blankRows(base, i), ...(open ? { tied: { rows: tied, take: need2 } } : {}) };
+            },
+          };
+        },
+      };
     }
     case "uniqueCount": {
       const i = col();
-      const claim = claimOf(["value"]);
-      const number = plan.valueKind === "number";
-      const dec = decOf(plan, plan.column);
-      const set = new Set();
-      for (const r of rows) {
-        const s = r.cells[i];
-        if (isBlank(s)) continue;
-        if (number) {
-          const n = readCellNumberAs(s, dec);
-          if (n === null) unread(ctx, `${r.rowNumber}:${plan.column}`);
-          else set.add(n);
-        } else set.add(s);
-      }
-      compareScalar(ctx, scalar(claim), set.size, 0, false);
-      return;
+      return value(() => {
+        const number = plan.valueKind === "number";
+        const dec = decOf(plan, plan.column);
+        const set = new Set();
+        for (const r of rows) {
+          const s = r.cells[i];
+          if (isBlank(s)) continue;
+          if (number) {
+            const n = readCellNumberAs(s, dec);
+            if (n === null) unread(ctx, `${r.rowNumber}:${plan.column}`);
+            else set.add(n);
+          } else set.add(s);
+        }
+        return exact(set.size, blankRows(rows, i));
+      });
     }
     case "duplicates": {
       const i = col();
-      const claim = claimOf(["values", "rows"]);
-      const m = new Map();
-      for (const r of rows) {
-        const s = r.cells[i];
-        if (isBlank(s)) continue;
-        (m.get(s) ?? m.set(s, []).get(s)).push(r.rowNumber);
-      }
-      const groups = [...m].filter(([, rs]) => rs.length > 1);
-      if (claim.values === undefined && claim.rows === undefined) throw new Bad("claim-missing", "values|rows");
-      if (claim.values !== undefined) {
-        if (claim.values.some((v) => typeof v !== "string")) throw new Bad("claim-malformed", "values");
-        const T = new Set(groups.map(([v]) => v));
-        const C = new Set();
-        const twice = new Set(); // claimed more than once
-        for (const v of claim.values) {
-          if (C.has(v)) twice.add(v);
-          C.add(v);
-        }
-        // the gap names the ROWS of an omitted value, never its text (the expected answer stays in full.expected)
-        const miss = groups.filter(([v]) => !C.has(v)).flatMap(([, rs]) => rs).sort((a, b) => a - b);
-        const ex = [...C].filter((v) => !T.has(v));
-        if (miss.length) gap(ctx, "values-missing", miss);
-        if (ex.length) gap(ctx, "values-extra", ex.map((v) => clip(v)));
-        if (twice.size) gap(ctx, "values-duplicated", [...twice].map((v) => clip(v)));
-        expect(ctx, "values", groups.map(([v]) => v).slice(0, EXPECTED_ROWS));
-      }
-      if (claim.rows !== undefined) {
-        const all = groups.flatMap(([, rs]) => rs).sort((a, b) => a - b);
-        expectRows(ctx, "rows", all);
-        compareRowSets(ctx, claimRowList(claim.rows, "rows"), all);
-      }
-      return;
+      return {
+        keys: ["values", "rows"],
+        compute() {
+          const m = new Map();
+          for (const r of rows) {
+            const s = r.cells[i];
+            if (isBlank(s)) continue;
+            (m.get(s) ?? m.set(s, []).get(s)).push(r.rowNumber);
+          }
+          const groups = [...m].filter(([, rs]) => rs.length > 1);
+          const values = () => groups.map(([v]) => v);
+          const all = () => groups.flatMap(([, rs]) => rs).sort((a, b) => a - b);
+          return {
+            grade(claim) {
+              if (claim.values === undefined && claim.rows === undefined) throw new Bad("claim-missing", "values|rows");
+              if (claim.values !== undefined) {
+                if (claim.values.some((v) => typeof v !== "string")) throw new Bad("claim-malformed", "values");
+                const T = new Set(values());
+                const C = new Set();
+                const twice = new Set(); // claimed more than once
+                for (const v of claim.values) {
+                  if (C.has(v)) twice.add(v);
+                  C.add(v);
+                }
+                // the gap names the ROWS of an omitted value, never its text (the expected answer stays in full.expected)
+                const miss = groups.filter(([v]) => !C.has(v)).flatMap(([, rs]) => rs).sort((a, b) => a - b);
+                const ex = [...C].filter((v) => !T.has(v));
+                if (miss.length) gap(ctx, "values-missing", miss);
+                if (ex.length) gap(ctx, "values-extra", ex.map((v) => clip(v)));
+                if (twice.size) gap(ctx, "values-duplicated", [...twice].map((v) => clip(v)));
+                expectRows(ctx, "values", values());
+              }
+              if (claim.rows !== undefined) {
+                const trueRows = all();
+                expectRows(ctx, "rows", trueRows);
+                compareRowSets(ctx, claimRowList(claim.rows, "rows"), trueRows);
+              }
+            },
+            answer: () => ({ answer: { values: values(), rows: all() }, blank: blankRows(rows, i) }),
+          };
+        },
+      };
     }
     case "groupTotals": {
       const i = col();
       const g = colIdx(t, plan.groupColumn);
       const conds = compileConds(t, plan);
-      const claim = claimOf(["totals"]);
-      const base = conds.length ? matched(conds) : rows;
-      const dec = decOf(plan, plan.column);
-      const tot = new Map();
-      const firstRow = new Map(); // group -> its first row number (a gap names the row, never the group text)
-      for (const r of base) {
-        const s = r.cells[i];
-        if (isBlank(s)) continue;
-        const n = readCellNumberAs(s, dec);
-        if (n === null) { unread(ctx, `${r.rowNumber}:${plan.column}`); continue; }
-        const key = r.cells[g];
-        if (!tot.has(key)) firstRow.set(key, r.rowNumber);
-        tot.set(key, (tot.get(key) ?? 0) + n);
-      }
-      const overflow = [...tot].filter(([, v]) => !Number.isFinite(v)).map(([k]) => firstRow.get(k)).sort((a, b) => a - b);
-      for (const [k, v] of tot) if (!Number.isFinite(v)) tot.delete(k); // an overflowed group is reported as value-overflow, never compared
-      if (overflow.length) gap(ctx, "value-overflow", overflow);
-      expect(ctx, "totals", [...tot].slice(0, EXPECTED_ROWS).map(([group, total]) => ({ group, total })));
-      const ct = new Map();
-      const dups = [];
-      for (const e of need(claim, "totals")) {
-        if (typeof e.group !== "string") throw new Bad("claim-malformed", "totals");
-        const total = claimNumber(e.total);
-        if (ct.has(e.group)) dups.push(clip(e.group));
-        ct.set(e.group, total);
-      }
-      const miss = [...tot.keys()].filter((k) => !ct.has(k));
-      const ex = [...ct.keys()].filter((k) => !tot.has(k));
-      const wrong = [...ct].filter(([k, v]) => tot.has(k) && !close(v, tot.get(k), tol, true)).map(([k]) => k);
-      if (miss.length) gap(ctx, "groups-missing", miss.map((k) => firstRow.get(k)).sort((a, b) => a - b));
-      if (ex.length) gap(ctx, "groups-extra", ex.map((v) => clip(v)));
-      if (dups.length) gap(ctx, "groups-duplicated", dups);
-      if (wrong.length) gap(ctx, "group-total-mismatch", wrong.map((v) => clip(v)));
-      return;
+      return {
+        keys: ["totals"],
+        compute() {
+          const base = conds.length ? matched(conds) : rows;
+          const dec = decOf(plan, plan.column);
+          const sums = new Map(); // group -> its exact running sum, in the order of each group's first counted row
+          const firstRow = new Map(); // group -> its first row number (a gap names the row, never the group text)
+          for (const r of base) {
+            const s = r.cells[i];
+            if (isBlank(s)) continue;
+            const n = readCellNumberAs(s, dec);
+            if (n === null) { unread(ctx, `${r.rowNumber}:${plan.column}`); continue; }
+            const key = r.cells[g];
+            let by = sums.get(key);
+            if (by === undefined) { sums.set(key, (by = [])); firstRow.set(key, r.rowNumber); }
+            addDecimal(by, sumCell(s, dec, n));
+          }
+          const tot = new Map();
+          const overflow = [];
+          for (const [k, by] of sums) {
+            const v = decimalNumber(joinDecimals(by));
+            if (Number.isFinite(v)) tot.set(k, v);
+            else overflow.push(firstRow.get(k)); // an overflowed group is reported as value-overflow, never compared
+          }
+          overflow.sort((a, b) => a - b);
+          const list = () => [...tot].map(([group, total]) => ({ group, total }));
+          return {
+            grade(claim) {
+              if (overflow.length) gap(ctx, "value-overflow", overflow);
+              expectRows(ctx, "totals", list());
+              const ct = new Map();
+              const dups = [];
+              for (const e of need(claim, "totals")) {
+                if (typeof e.group !== "string") throw new Bad("claim-malformed", "totals");
+                const total = claimNumber(e.total);
+                if (ct.has(e.group)) dups.push(clip(e.group));
+                ct.set(e.group, total);
+              }
+              const miss = [...tot.keys()].filter((k) => !ct.has(k));
+              const ex = [...ct.keys()].filter((k) => !tot.has(k));
+              const wrong = [...ct].filter(([k, v]) => tot.has(k) && !close(v, tot.get(k), tol, true)).map(([k]) => k);
+              if (miss.length) gap(ctx, "groups-missing", miss.map((k) => firstRow.get(k)).sort((a, b) => a - b));
+              if (ex.length) gap(ctx, "groups-extra", ex.map((v) => clip(v)));
+              if (dups.length) gap(ctx, "groups-duplicated", dups);
+              if (wrong.length) gap(ctx, "group-total-mismatch", wrong.map((v) => clip(v)));
+            },
+            answer() {
+              if (overflow.length) return { fail: { kind: "value-overflow", rows: overflow } };
+              return { answer: { totals: list() }, blank: blankRows(base, i) };
+            },
+          };
+        },
+      };
     }
     case "percentOfTotal": {
       const i = col();
       const conds = compileConds(t, plan);
-      const claim = claimOf(["value"]);
-      const all = sumOf(numbers(rows, i, plan.column, ctx, decOf(plan, plan.column)).map((x) => x.v));
-      const part = sumOf(numbers(matched(conds), i, plan.column, ctx, decOf(plan, plan.column)).map((x) => x.v));
-      if (!Number.isFinite(all) || !Number.isFinite(part)) return gap(ctx, "value-overflow");
-      if (all === 0) return gap(ctx, "no-values");
-      compareScalar(ctx, scalar(claim), (part / all) * 100, tol, true);
-      return;
+      return value(() => {
+        const dec = decOf(plan, plan.column);
+        const all = exactSum(numbers(rows, i, plan.column, ctx, dec), dec);
+        const part = exactSum(numbers(matched(conds), i, plan.column, ctx, dec), dec);
+        let fail = null;
+        if (!Number.isFinite(decimalNumber(all)) || !Number.isFinite(decimalNumber(part))) fail = "value-overflow";
+        else if (all.n === 0n) fail = "no-values";
+        const pct = fail ? NaN : ratioNumber(part.n * 100n * 10n ** BigInt(all.k), all.n * 10n ** BigInt(part.k));
+        return {
+          grade(claim) {
+            if (fail) return gap(ctx, fail);
+            compareScalar(ctx, scalar(claim), pct, tol, true);
+          },
+          answer() {
+            if (fail) return { fail: { kind: fail } };
+            if (!Number.isFinite(pct)) return { fail: { kind: "value-overflow" } };
+            return { answer: { value: pct }, blank: blankRows(rows, i) };
+          },
+        };
+      });
     }
-    case "band": case "daysSince": {
-      if (op === "daysSince" && plan.cell !== undefined) return runDaysSinceCell(plan, env, ctx, t);
-      return runPerRow(plan, env, ctx, t, rows);
-    }
+    case "band": case "daysSince":
+      if (op === "daysSince" && plan.cell !== undefined) return daysSinceCellOp(plan, t, ctx);
+      return perRowOp(plan, t, ctx, rows);
     case "daysBetween": {
       const addr = (a) => {
         const r = t.byRow.get(a.row);
@@ -1525,95 +1975,119 @@ function runCells(plan, env, ctx) {
       };
       const a = addr(plan.from);
       const b = addr(plan.to);
-      const claim = claimOf(["value"]);
-      if (a === null || b === null) return;
-      compareScalar(ctx, scalar(claim), b - a, 0, false);
-      return;
+      return value(() => dayCount(a === null || b === null ? null : b - a, ctx));
     }
     case "earliest": case "latest": {
       const i = col();
       const fmt = fmtOf(plan, plan.column);
-      const claim = claimOf(["value"]);
-      let best = null;
-      for (const r of rows) {
-        const s = r.cells[i];
-        if (isBlank(s)) continue;
-        const d = readCellDate(s, fmt);
-        if (d === null) { unread(ctx, `${r.rowNumber}:${plan.column}`); continue; }
-        if (best === null || (op === "earliest" ? d < best : d > best)) best = d;
-      }
-      if (best === null) return gap(ctx, "no-values");
-      const c = need(claim, "value");
-      const cd = readCellDate(c, fmt);
-      if (cd === null) throw new Bad("claim-malformed", "date");
-      expect(ctx, "value", dayToIso(best));
-      if (cd !== best) gap(ctx, "value-mismatch", undefined, { measured: clip(String(c)) });
-      return;
+      return value(() => {
+        let best = null;
+        let text = ""; // the cell's own text, from the first row that holds the date
+        for (const r of rows) {
+          const s = r.cells[i];
+          if (isBlank(s)) continue;
+          const d = readCellDate(s, fmt);
+          if (d === null) { unread(ctx, `${r.rowNumber}:${plan.column}`); continue; }
+          if (best === null || (op === "earliest" ? d < best : d > best)) { best = d; text = s; }
+        }
+        return {
+          grade(claim) {
+            if (best === null) return gap(ctx, "no-values");
+            const c = need(claim, "value");
+            const cd = readCellDate(c, fmt);
+            if (cd === null) throw new Bad("claim-malformed", "date");
+            expect(ctx, "value", dayToIso(best));
+            if (cd !== best) gap(ctx, "value-mismatch", undefined, { measured: clip(String(c)) });
+          },
+          answer: () => (best === null ? { fail: { kind: "no-values" } } : { answer: { value: text }, blank: blankRows(rows, i) }),
+        };
+      });
     }
     case "formula": {
       const r = runFormula(t, plan);
       ctx.matches = { rows: r.rows, unknown: r.unknown, ...(r.skipped ? { skipped: r.skipped } : {}) };
       for (const cell of r.badCells) unread(ctx, cell);
       if (r.divRows.length) gap(ctx, "div-zero", r.divRows);
-      const claim = claimOf(["value", "rows"]);
       const { agg } = r;
-      // both forms in one claim is ambiguous: red claim-malformed pointing at the one this check does not read
-      if (claim.value !== undefined && claim.rows !== undefined) throw new Bad("claim-malformed", agg === null ? "value" : "rows");
-      if (agg === null) {
-        expectRows(ctx, "rows", r.rows);
-        compareRowSets(ctx, claimRowList(need(claim, "rows"), "rows"), r.rows);
-        return;
-      }
-      const c = scalar(claim);
-      if (agg.value === null) return gap(ctx, "no-values");
-      const count = plan.aggregate.fn === "count";
-      compareScalar(ctx, c, ratToNumber(agg.value), count ? 0 : tol, !count);
-      return;
+      return {
+        keys: ["value", "rows"],
+        // both forms in one claim is ambiguous: red claim-malformed pointing at the one this check does not read
+        early(claim) {
+          if (claim.value !== undefined && claim.rows !== undefined) throw new Bad("claim-malformed", agg === null ? "value" : "rows");
+        },
+        compute: () => ({
+          grade(claim) {
+            if (agg === null) {
+              expectRows(ctx, "rows", r.rows);
+              compareRowSets(ctx, claimRowList(need(claim, "rows"), "rows"), r.rows);
+              return;
+            }
+            const c = scalar(claim);
+            if (agg.value === null) return gap(ctx, "no-values");
+            const count = plan.aggregate.fn === "count";
+            compareScalar(ctx, c, ratToNumber(agg.value), count ? 0 : tol, !count);
+          },
+          answer() {
+            if (r.divRows.length) return { fail: { kind: "div-zero", rows: r.divRows } };
+            const marks = { unknown: r.unknown, ...(r.skipped ? { skipped: r.skipped } : {}) };
+            if (agg === null) return { answer: { rows: r.rows }, blank: [], ...marks };
+            if (agg.value === null) return { fail: { kind: "no-values" } };
+            const v = ratToNumber(agg.value);
+            if (!Number.isFinite(v)) return { fail: { kind: "value-overflow" } };
+            const column = plan.aggregate.column;
+            const blank = column === undefined ? [] : blankRows(r.rows.map((row) => t.byRow.get(row)), colIdx(t, column));
+            return { answer: { value: v }, blank, ...marks };
+          },
+        }),
+      };
     }
     default:
       throw new Stop("check-invalid", `unknown op ${JSON.stringify(clip(String(op)))}`);
   }
 }
 
-function runDaysSinceCell(plan, env, ctx, t) {
+function runCells(plan, env, ctx) {
+  const t = env.table(plan.table);
+  const p = cellsOp(plan, t, ctx);
+  const claim = readClaim(env.claim(), p.keys, plan.claim);
+  p.early?.(claim);
+  p.compute().grade(claim);
+}
+
+/** `daysBetween` and the single-cell `daysSince`: whole days, or null when a date cell did not read (it is listed in `ctx`). */
+function dayCount(days, ctx) {
+  return {
+    grade(claim) {
+      if (days === null) return;
+      compareScalar(ctx, claimNumber(need(claim, "value")), days, 0, false);
+    },
+    answer: () => ({ answer: { value: days }, blank: [] }),
+  };
+}
+
+function daysSinceCellOp(plan, t, ctx) {
   const r = t.byRow.get(plan.cell.row);
   if (!r) throw new Stop("check-invalid", `row ${plan.cell.row} is not in the table`);
   const s = r.cells[colIdx(t, plan.cell.column)];
-  const claim = readClaim(env.claim(), ["value"], plan.claim);
-  const d = readCellDate(s, fmtOf(plan, plan.cell.column));
-  if (d === null) { unread(ctx, `${plan.cell.row}:${plan.cell.column}`); return; }
-  compareScalar(ctx, claimNumber(need(claim, "value")), /** @type {number} */ (readIso(plan.asOf)) - d, 0, false);
+  return {
+    keys: ["value"],
+    compute() {
+      const d = readCellDate(s, fmtOf(plan, plan.cell.column));
+      if (d === null) unread(ctx, `${plan.cell.row}:${plan.cell.column}`);
+      return dayCount(d === null ? null : /** @type {number} */ (readIso(plan.asOf)) - d, ctx);
+    },
+  };
 }
 
 /** `band` and per-row `daysSince`: one number per in-scope row (the cell, or with asOf the days since the date cell). */
-function runPerRow(plan, env, ctx, t, rows) {
+function perRowOp(plan, t, ctx, rows) {
   const i = colIdx(t, plan.column);
   const conds = compileConds(t, plan);
   const isBand = plan.op === "band";
   const fmt = plan.asOf !== undefined ? fmtOf(plan, plan.column) : null;
   const asOf = plan.asOf !== undefined ? readIso(plan.asOf) : null;
   const dec = decOf(plan, plan.column);
-  const claim = readClaim(env.claim(), [isBand ? "bands" : "days"], plan.claim);
-  const claimed = need(claim, isBand ? "bands" : "days");
-  for (const v of claimed.values()) {
-    if (isBand ? typeof v !== "string" : typeof v !== "number" || !Number.isFinite(v)) throw new Bad("claim-malformed", isBand ? "bands" : "days");
-  }
-  const inScope = conds.length ? rows.filter((r) => matchRow(r, conds, ctx)) : rows;
-  const empties = [];
-  const expectedAt = new Map(); // row -> expected number
-  for (const r of inScope) {
-    const s = r.cells[i];
-    if (isBlank(s)) { if (plan.allowEmpty !== true) empties.push(`${r.rowNumber}:${plan.column}`); continue; }
-    let v;
-    if (fmt !== null) {
-      const d = readCellDate(s, fmt);
-      v = d === null ? null : /** @type {number} */ (asOf) - d;
-    } else v = readCellNumberAs(s, dec);
-    if (v === null) unread(ctx, `${r.rowNumber}:${plan.column}`);
-    else expectedAt.set(r.rowNumber, v);
-  }
-  if (empties.length) gap(ctx, "empty-operand", empties);
-  const rowsExp = [...expectedAt.keys()];
+  const key = isBand ? "bands" : "days";
   const nameOf = (v) => {
     for (const b of plan.bands) {
       if (b.gt !== undefined ? v <= b.gt : b.gte !== undefined && v < b.gte) continue;
@@ -1622,26 +2096,62 @@ function runPerRow(plan, env, ctx, t, rows) {
     }
     return null;
   };
-  const wrong = [];
-  const noBand = [];
-  const exp = [];
-  for (const [row, v] of expectedAt) {
-    const want = isBand ? nameOf(v) : v;
-    if (want === null) { noBand.push(row); continue; }
-    exp.push([row, want]);
-    if (!claimed.has(row)) continue;
-    const c = claimed.get(row);
-    if (c !== want) wrong.push(row);
-  }
-  expect(ctx, isBand ? "bands" : "days", exp.slice(0, EXPECTED_ROWS).map(([row, v]) => ({ row, [isBand ? "band" : "days"]: v })));
-  if (exp.length > EXPECTED_ROWS) expect(ctx, isBand ? "bandsTotal" : "daysTotal", exp.length);
-  if (noBand.length) gap(ctx, "no-band", noBand);
-  const expectedSet = new Set(exp.map(([r]) => r));
-  const missing = rowsExp.filter((r) => expectedSet.has(r) && !claimed.has(r));
-  const extra = [...claimed.keys()].filter((r) => !expectedSet.has(r));
-  if (missing.length) gap(ctx, "rows-missing", missing);
-  if (extra.length) gap(ctx, "rows-extra", extra);
-  if (wrong.length) gap(ctx, isBand ? "band-mismatch" : "days-mismatch", wrong);
+  return {
+    keys: [key],
+    early(claim) {
+      for (const v of need(claim, key).values()) {
+        if (isBand ? typeof v !== "string" : typeof v !== "number" || !Number.isFinite(v)) throw new Bad("claim-malformed", key);
+      }
+    },
+    compute() {
+      const inScope = conds.length ? rows.filter((r) => matchRow(r, conds, ctx)) : rows;
+      const empties = [];
+      const emptyRows = [];
+      const expectedAt = new Map(); // row -> expected number
+      for (const r of inScope) {
+        const s = r.cells[i];
+        if (isBlank(s)) {
+          if (plan.allowEmpty !== true) { empties.push(`${r.rowNumber}:${plan.column}`); emptyRows.push(r.rowNumber); }
+          continue;
+        }
+        let v;
+        if (fmt !== null) {
+          const d = readCellDate(s, fmt);
+          v = d === null ? null : /** @type {number} */ (asOf) - d;
+        } else v = readCellNumberAs(s, dec);
+        if (v === null) unread(ctx, `${r.rowNumber}:${plan.column}`);
+        else expectedAt.set(r.rowNumber, v);
+      }
+      const noBand = [];
+      const exp = [];
+      for (const [row, v] of expectedAt) {
+        const want = isBand ? nameOf(v) : v;
+        if (want === null) noBand.push(row);
+        else exp.push([row, want]);
+      }
+      return {
+        grade(claim) {
+          const claimed = claim[key];
+          if (empties.length) gap(ctx, "empty-operand", empties);
+          const wrong = [];
+          for (const [row, want] of exp) if (claimed.has(row) && claimed.get(row) !== want) wrong.push(row);
+          expectRows(ctx, key, exp.map(([row, v]) => ({ row, [isBand ? "band" : "days"]: v })));
+          if (noBand.length) gap(ctx, "no-band", noBand);
+          const expectedSet = new Set(exp.map(([r]) => r));
+          const missing = [...expectedAt.keys()].filter((r) => expectedSet.has(r) && !claimed.has(r));
+          const extra = [...claimed.keys()].filter((r) => !expectedSet.has(r));
+          if (missing.length) gap(ctx, "rows-missing", missing);
+          if (extra.length) gap(ctx, "rows-extra", extra);
+          if (wrong.length) gap(ctx, isBand ? "band-mismatch" : "days-mismatch", wrong);
+        },
+        answer() {
+          if (empties.length) return { fail: { kind: "empty-operand", rows: emptyRows } };
+          if (noBand.length) return { fail: { kind: "no-band", rows: noBand } };
+          return { answer: { [key]: Object.fromEntries(exp) }, blank: blankRows(inScope, i) };
+        },
+      };
+    },
+  };
 }
 
 // --- row math (table.rowMath and diff.newColumnRule) ------------------------------------
@@ -1854,9 +2364,11 @@ function runDiff(plan, env, ctx) {
 
 // --- entry ---------------------------------------------------------------------------------------
 
-/** sha256 (hex) over the canonical form of a table snapshot: the header, then each row's rowNumber and cells (JSON, so it is injective). */
+/** sha256 (hex) over the canonical form of a table snapshot: the header, then each row's rowNumber and cells (JSON, so it is injective). Blank rows put back are rows like any other. */
 export function canonTableSha(t) {
-  const canon = JSON.stringify([t.header, t.rows.map((r) => [r.rowNumber, r.cells])]);
+  // RULED #97: a number, date or no-answer cell goes in as a [kind, text] pair, which no string can spell; the rest are strings
+  const cells = (r) => (r.kinds === undefined ? r.cells : r.cells.map((s, i) => (r.kinds[i] === undefined ? s : [r.kinds[i], s])));
+  const canon = JSON.stringify([t.header, t.rows.map((r) => [r.rowNumber, cells(r)])]);
   return createHash("sha256").update(canon, "utf8").digest("hex");
 }
 /** The sha256 of a typed table, or null when it is not a valid typed table (malformed, hostile, or over the size caps). Never throws. */
@@ -1868,11 +2380,55 @@ export function tableShaOf(raw) {
   }
 }
 
+/** The snapshot of the table a check names, out of the caller's `tables`; throws Stop/Big (or whatever `tables` throws). */
+function callerTable(c, tables) {
+  return snapshotTable(isNonArrayObject(tables) && Object.hasOwn(tables, c.table) ? tables[c.table] : undefined, c.table);
+}
+/** True only when `inputs` (a spec's) names the table with another sha256. */
+function shaMismatch(t, name, inputs) {
+  if (inputs === undefined) return false;
+  const want = inputs.find((i) => i.name === name)?.sha256;
+  return want !== undefined && canonTableSha(t) !== want;
+}
+
+/**
+ * The body of `cellsAnswer` (rubric.js, RULED #96), with `c` already copied by createRubric's own `snapshot`. The grading evaluator
+ * without the compare step. Never throws.
+ * @param {any} c @param {any} tables @param {any} [inputs]
+ * @returns {any}
+ */
+export function cellsAnswerOf(c, tables, inputs) {
+  const over = (e) => ({ ok: false, kind: e.kind, measured: e.measured, limit: e.limit });
+  try {
+    if (c?.rule !== "cells" || signedProblem("cells", c) !== null) return { ok: false, kind: "check-invalid" };
+    let t;
+    try {
+      t = callerTable(c, tables);
+    } catch (e) {
+      return e instanceof Big ? over(e) : { ok: false, kind: "table-invalid" };
+    }
+    if (shaMismatch(t, c.table, inputs)) return { ok: false, kind: "sha-mismatch" };
+    const read = readTables("cells", c, () => t);
+    if (read.held !== null) return { ok: false, ...read.held[0] };
+    t = read.tables.get(c.table);
+    const ctx = mkCtx();
+    ctx.keep = Infinity; // every unreadable cell is listed (a table holds at most TABLE_MAX_CELLS)
+    const { fail, ...found } = cellsOp(c, t, ctx).compute().answer();
+    if (ctx.unreadable.size) { // wins over every other reason the data gives no answer
+      const bad = inTableOrder(ctx.unreadable, new Map(t.header.map((name, i) => [name, i]))).map((cell) => ({ row: unreadableItem(cell).row, column: columnOf(cell) }));
+      return { ok: false, kind: "unreadable-cell", bad };
+    }
+    return fail ? { ok: false, ...fail } : { ok: true, ...found };
+  } catch (e) {
+    return e instanceof Big ? over(e) : { ok: false, kind: "check-invalid" };
+  }
+}
+
 /**
  * The body of `formulaRows` (rubric.js), which hands in `c` already copied by createRubric's own `snapshot`: the ONE gate on a check's
  * shape and depth, so the two cannot accept different trees. Never throws.
  * @param {any} c @param {any} tables @param {any} [inputs]
- * @returns {{ ok: true, rows: number[], unknown: number[], bad: ({row: number, column: string, kind: "unreadable"}|{row: number, kind: "divide-by-zero"})[], skipped?: {row: number, column: string, kind: "unreadable"}[], value?: number } | { ok: false, kind: "table-invalid"|"sha-mismatch"|"check-invalid"|"formula-too-large" }}
+ * @returns {{ ok: true, rows: number[], unknown: number[], bad: ({row: number, column: string, kind: "unreadable"}|{row: number, kind: "divide-by-zero"})[], skipped?: {row: number, column: string, kind: "unreadable"}[], value?: number } | { ok: false, kind: string, bad?: {row: number, column: string}[] }}
  */
 export function formulaRowsOf(c, tables, inputs) {
   try {
@@ -1880,14 +2436,14 @@ export function formulaRowsOf(c, tables, inputs) {
     if (rule === null || c.rule !== rule || signedProblem(rule, c) !== null) return { ok: false, kind: "check-invalid" };
     let t;
     try {
-      t = snapshotTable(isNonArrayObject(tables) && Object.hasOwn(tables, c.table) ? tables[c.table] : undefined, c.table);
+      t = callerTable(c, tables);
     } catch {
       return { ok: false, kind: "table-invalid" };
     }
-    if (inputs !== undefined) {
-      const want = inputs.find((i) => i.name === c.table)?.sha256;
-      if (want !== undefined && canonTableSha(t) !== want) return { ok: false, kind: "sha-mismatch" };
-    }
+    if (shaMismatch(t, c.table, inputs)) return { ok: false, kind: "sha-mismatch" };
+    const read = readTables(rule, c, () => t);
+    if (read.held !== null) return { ok: false, ...read.held[0] };
+    t = read.tables.get(c.table);
     const { rows, unknown, agg, badCells, divRows, skipped } = runFormula(t, c);
     const bad = [
       ...badCells.map(unreadableItem),
@@ -1896,7 +2452,8 @@ export function formulaRowsOf(c, tables, inputs) {
     const value = agg === null || agg.value === null || bad.length ? NaN : ratToNumber(agg.value);
     return { ok: true, rows, unknown, bad, ...(skipped ? { skipped } : {}), ...(Number.isFinite(value) ? { value } : {}) };
   } catch (e) {
-    return { ok: false, kind: e instanceof Big ? "formula-too-large" : "check-invalid" };
+    if (e instanceof Big) return { ok: false, kind: e.kind === "formula-too-large" ? e.kind : "table-invalid" };
+    return { ok: false, kind: "check-invalid" };
   }
 }
 
@@ -1955,9 +2512,14 @@ export function evaluate(rule, check, env) {
       if (e instanceof Invalid) throw new Stop("check-invalid", `${e.path || "check"} ${e.message}`);
       throw e;
     }
-    if (rule === "cells") runCells(check, env, ctx);
-    else if (rule === "table") runTable(check, env, ctx);
-    else runDiff(check, env, ctx);
+    const read = readTables(rule, check, env.table);
+    if (read.held !== null) for (const h of read.held) gap(ctx, h.kind, h.bad.map((x) => `${x.side === undefined ? "" : `${x.side}:`}${x.row}:${x.column}`));
+    else {
+      const strings = { table: (name) => read.tables.get(name), claim: env.claim };
+      if (rule === "cells") runCells(check, strings, ctx);
+      else if (rule === "table") runTable(check, strings, ctx);
+      else runDiff(check, strings, ctx);
+    }
   } catch (e) {
     if (e instanceof Bad) gap(ctx, e.kind, [clip(String(e.detail))]);
     else if (e instanceof Big) gap(ctx, e.kind, [e.what], { measured: e.measured, limit: e.limit });
@@ -1975,7 +2537,7 @@ export function evaluate(rule, check, env) {
 }
 
 /** Gap kinds that say the TABLE (not the claim) is the problem; they sort first. */
-const DATA_KINDS = new Set(["unreadable-cell", "empty-operand", "result-empty", "div-zero", "no-values", "no-rows-checked", "no-band", "lookup-unreadable", "lookup-not-unique", "value-overflow", "key-not-unique", "fewer-than-n", "table-too-large", "formula-too-large"]);
+const DATA_KINDS = new Set([...Object.values(NO_ANSWER).map((k) => k.gap), WRITTEN, "unreadable-cell", "empty-operand", "result-empty", "div-zero", "no-values", "no-rows-checked", "no-band", "lookup-unreadable", "lookup-not-unique", "value-overflow", "key-not-unique", "fewer-than-n", "table-too-large", "formula-too-large"]);
 
 /** Gap kinds minted by this module (the renderer's list; each has its own name, Law 12). */
 export const CELLS_GAP_KINDS = Object.freeze({
@@ -1998,6 +2560,9 @@ export const CELLS_GAP_KINDS = Object.freeze({
   "lookup-unreadable": "lookup cell is unreadable",
   "no-values": "no values to compute over",
   "value-overflow": "computed value is too large to be a number",
+  "no-result": "cells with a formula and no stored result",
+  "merged-cell": "cells covered by a merged area",
+  [WRITTEN]: "text written differently from a stored number or date (write it the stored way, or compare with eq or dateOn)",
   "unreadable-cell": "unreadable cells",
   "empty-operand": "blank operands",
   "result-empty": "blank result cells",

@@ -274,6 +274,20 @@ Red from the claim: `claim-missing`, `claim-malformed`, `claim-unreadable`, `cla
 | `latest` | the latest date of a column (`{ value: "<date>" }`) | `value-mismatch`, `no-values` |
 | `formula` | a signed formula tree (below): the matching rows (`{ rows }`), or one value over them with `aggregate` (`{ value }`) | `rows-missing`, `rows-extra`, `rows-duplicated`, `value-mismatch`, `no-values`, `unreadable-cell`, `div-zero` |
 
+### The answer without a claim, and exact sums (ruling #96, unreleased)
+- `cellsAnswer(check, tables, inputs?)` gives the whole computed answer of any `cells` check: `{ ok: true, answer, blank, tied?, unknown?, skipped? }`, `answer` being the claim shape with every form filled and nothing cut, and green as a claim (up to the 100,000 entries a claim may hold). No answer is `{ ok: false, kind, ... }` with no figure. Every shape and `kind`: `cells-prd.md` §16.
+- `sum`, `sumIf`, `average`, `averageIf`, `groupTotals`, `percentOfTotal` and `median`'s middle two are exact decimal math, rounded once to a JS number. This changes the grade only for numbers floating point cannot hold (large cells that cancel, more than about 17 significant digits, a total too large for a number, a `percentOfTotal` total of 0, a `tolerance` near 0 on cells that cancel): `cells-prd.md` §16.2 lists each.
+- `full.expected` of `topN` lists every row that certainly belongs; a list cut at 200 carries a `...Total`.
+
+### Typed cells: bareoffice's `table()` shape (ruling #97, unreleased)
+- A table may be `{ headerRow, header, rows }` with `{ text, kind }` cells (`text number date bool error empty none merged`). Every table function and check takes it; numbers and dates are written in the formats the check signs, and blank rows are put back.
+- A `none` cell (formula with no stored result) or `merged` cell in a column the check reads is red `no-result` / `merged-cell`, never blank. Example: "North" merged over rows 2 to 4 would make a `sumIf` count one row of three; it is red instead.
+- Limit: a merge in the header ("Sales" over A1:B1) leaves the second column with no name, so a `sum` of "Sales" adds column A only and is green; unmerge the header and name each column.
+- Limit: a row whose only non-blank cell is `merged` is not an empty row, so `noEmptyRows` is green for it, while the same row with a plain blank cell is red `empty-rows`.
+- `tableText(table, { dateFormats?, decimals? })` gives those strings, for reading and printing only: give the checks the original table.
+- A stored number or date written another way in a text compare (`equals "1,250"` on 1250, `"04/03/2026"` on a date, text `"2.00"` beside 2 in `noDuplicates`) is red `written-differently`, never a silent miss and never a match by value (ruling #98). A signed `decimals` or `dateFormats` entry for the column settles how the text is read. Of `diff`, only the `where` of `newColumnRule`; never the claim. Write the stored way, or compare as a number or date (`eq`, `dateOn`) instead of as text. A text `found` needle that is exactly some cell in range is not red. A date shown as a month, a month with a year or a weekday ("June", "Jun-26", "Monday") is not recognised, so a claim of nothing can be green. Write a date check as a date, not as text, with `dateFormats`: `dateOn` for ONE day, `dateBetween` for a span. A month such as June is a `dateBetween` range WITH a year, so this is not a one-for-one swap. A length of time shown as "36:00" (`[h]:mm`) is a stored number of days (`1.5`), so `equals "36:00"` is not recognised either and a `sumIf` of 0 is green. Compare the stored days (36 hours is `1.5`), not the shown text.
+- Shapes, hash, kinds and known limits: `cells-prd.md` §17.
+
 ### `table`: no claim, checks the table itself
 Fields: `table`, `op`, plus the op's fields. Example: `{ id: "ids-unique", rule: "table", table: "t", op: "noDuplicates", column: "Id" }`
 

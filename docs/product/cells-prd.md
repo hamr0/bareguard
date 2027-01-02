@@ -123,7 +123,7 @@ About 30 ops in all, so `rubricVocabulary` must describe each op's signed fields
 ## 5. Tolerance
 
 See §2: exact for counts, row sets, days and uniqueCount; absolute 0.005 default for float ops; a signed
-per-check `tolerance` overrides.
+per-check `tolerance` overrides. How sums are computed before that compare: §16.2 (unreleased).
 
 ## 6. OPEN (after the build)
 
@@ -493,7 +493,7 @@ Caps: at most 64 nodes and depth 8 (the root is depth 1; every object node count
 
 ### 14.5 Helpers
 
-- `formulaRows(check, tables, inputs?)`: pure, never throws, the SAME evaluator as the check. `{ ok: true, rows, unknown, bad, value? }` (plus `skipped` when the check signs `unreadable`, §15.3). `bad` is the typed form of the red items: `{ row, column, kind: "unreadable" }` and `{ row, kind: "divide-by-zero" }`. `value` only with an aggregate, omitted when `bad` is not empty or the check would be red `no-values`; `ok` stays true or `{ ok: false, kind: "table-invalid" | "sha-mismatch" | "check-invalid" | "formula-too-large" }`. `inputs` is the spec's `inputs` list: with it, a table that does not hash to its signed sha256 is `sha-mismatch`; without it the hash is not checked. A table over the size caps is `table-invalid`.
+- `formulaRows(check, tables, inputs?)`: pure, never throws, the SAME evaluator as the check. `{ ok: true, rows, unknown, bad, value? }` (plus `skipped` when the check signs `unreadable`, §15.3). `bad` is the typed form of the red items: `{ row, column, kind: "unreadable" }` and `{ row, kind: "divide-by-zero" }`. `value` only with an aggregate, omitted when `bad` is not empty or the check would be red `no-values`; `ok` stays true or `{ ok: false, kind: "table-invalid" | "sha-mismatch" | "check-invalid" | "formula-too-large" }`, and since ruling #97 (unreleased) `{ ok: false, kind: "no-result" | "merged-cell", bad }` (§17.4). `inputs` is the spec's `inputs` list: with it, a table that does not hash to its signed sha256 is `sha-mismatch`; without it the hash is not checked. A table over the size caps is `table-invalid`.
 - `groundedLiterals(check, text, words?)` walks a formula tree. Every `{ num }`, `{ date }`, `{ percent }`, `text` and `phrase` must be in the person's words (text and phrase at word edges ignoring case; kind `"text"`; a phrase is looked for in Unicode NFC, `equals` text and number words as stored, ruling #94). Formula trees only: a number written with `%` grounds only a `{ percent }` leaf, and a `{ percent }` leaf is grounded only by a `%` form (or a word entry). `words` is the CALLER's number words, `[{ word: "half", percent: 50 }, { word: "twice", num: 2 }]`: an entry grounds only in its role (a percent entry only a `{ percent }` leaf, a num entry only a direct argument of `times`), and the word must be in the text at word edges; bareguard keeps no word table. Dates as written ("1 December 2026") ground only when the check signs `lang` (en de fr es it pt nl, the #68 month tables and date forms); a written date's digits are then not bare numbers. Absent `lang` = ISO only. The literals of other checks are read exactly as before. `equals` text GROUNDS ignoring case but MATCHES exactly, so a case mismatch gives `{ rows: [] }`: show the rows to the person.
 - `checkSchema` offers the tree only with the opt-in arg `formula: true`: the ops `formula` / `formulaAll`, their fields, `where` as `anyOf` the condition list or one node, and `$defs` / `$ref` (it cannot express types, depth or node count; `createRubric` checks those). Absent or `false` the output is byte-identical to 0.44.0, so a caller whose provider rejects `$defs` or recursion is unaffected. `rubricVocabulary` lists the two ops either way, so a caller that builds a prompt or accepts ops from the vocabulary must take the op list from the schema's `op` enum.
 
@@ -542,3 +542,224 @@ Never in `gaps`, the audit line or the humanChannel ask; never cell text. BLANK 
 
 The check field `unreadable` and its value `"skip"`; the skippable rule of 15.2; `skipped` on `formulaRows` and `full.matches`; `skippedTotal`.
 
+## 16. The answer without a claim, and exact sums (RULED #96, 2027-01-02; unreleased)
+
+Ruling #96 (rubric-prd.md §12), hamr; requested by bareloop as BG-8. A harness that writes a report needs the figures themselves, not only a verdict on a worker's figures. Every `rubricSha` is unchanged and no check gains a field.
+
+### 16.1 `cellsAnswer(check, tables, inputs?)`
+
+Every `cells` op, no claim, never throws. It is the grading evaluator without the compare step: each op has one compute step, which grading follows with the compare and `cellsAnswer` does not. There is no second evaluator. `inputs` is as in `formulaRows` (§14.5).
+
+Success is `{ ok: true, answer, blank, tied?, unknown?, skipped? }`. `answer` is the claim shape of the op with every form filled and nothing cut:
+
+| Op | `answer` |
+|---|---|
+| count, countEmpty, countIf, rowCount, uniqueCount, sum, sumIf, average, averageIf, median, min, max, percentOfTotal, daysBetween, daysSince with `cell`, formula with `aggregate` | `{ value: number }` |
+| found | `{ value: boolean }` |
+| lookup | `{ value }`: a number for `valueKind` number, else the cell's own text |
+| earliest, latest | `{ value }`: the cell's own text, from the first row that holds the date, so it is valid as a claim |
+| rows | `{ rows }`, plus `keys` when `keyColumn` is signed (`keys[i]` belongs to `rows[i]`) |
+| formula without `aggregate` | `{ rows }` |
+| topN | `{ rows, values }` |
+| duplicates | `{ values, rows }`: values first seen first, rows ascending; the two are not paired |
+| groupTotals | `{ totals: [{ group, total }] }`, in the order of each group's first counted row |
+| band, daysSince with `column` | `{ bands: { "<row>": name } }`, `{ days: { "<row>": n } }` |
+
+topN: `values` always holds all n, best first. When the rows tied at the cut all fit, `rows` holds all n, best first, `rows[i]` matches `values[i]`, and there is no `tied`. When they do not fit, `rows` holds only the rows that certainly belong (it may be empty), `tied: { rows, take }` names the tied rows in sheet order (the certain rows plus any `take` of them is a complete answer), and the `values` from index `rows.length` on all equal the cut. With `ties: "all"` every tied row is in `rows`, which can then be longer than `values`, and there is no `tied`.
+
+`blank`, always an array of ascending row numbers: the rows whose cell in the op's OWN column was blank and so was not counted, among the rows the op looks at (the matching rows when it has a `where`; every row in range for percentOfTotal; the aggregated column for formula). It is `[]` for the ops with no such column: countIf, countEmpty, rowCount, rows, found, lookup, daysBetween, daysSince with `cell`. A blank in a `where` column is never listed. A formula answer also has `unknown` and, when the check signs `unreadable`, `skipped`, as `formulaRows` gives them.
+
+No answer is `{ ok: false, kind, ... }` with no figure and no partial list:
+
+| `kind` | Fields | When |
+|---|---|---|
+| `check-invalid` | | not a `cells` check as `createRubric` would accept it (`id` is not validated), hostile or unclonable input, a column or row the table does not have, an unreadable `inputs` |
+| `table-invalid` | | the table is missing or malformed |
+| `sha-mismatch` | | `inputs` names the table with another sha256 (without `inputs` the hash is not checked) |
+| `no-result` | `bad: [{ row, column }]` | a column the check reads holds a `none` cell (§17.4); nothing is computed |
+| `merged-cell` | `bad: [{ row, column }]` | the same for a `merged` cell; when there are both, `no-result` is given |
+| `written-differently` | `bad: [{ row, column }]` | a column the check reads as text holds a number or date written another way (§17.9); nothing is computed; `no-result` and `merged-cell` win |
+| `table-too-large` | `measured`, `limit` | over the size caps (`formulaRows` calls this `table-invalid`) |
+| `formula-too-large` | `measured`, `limit` | over the formula work limit (§14.3) |
+| `unreadable-cell` | `bad: [{ row, column }]` | every unreadable cell the check reads, by row then column, with no cap; it wins over the kinds below. For `rows` with `valueKind: "number"` this includes an unreadable key cell |
+| `div-zero` | `rows` | formula rows dividing by zero |
+| `no-values` | | average, averageIf, median, min, max, earliest, latest, or a formula average, min or max over no values; percentOfTotal with a total of 0 |
+| `value-overflow` | `rows` (groupTotals only: the first row of each such group) | the computed value is too large to be a number |
+| `fewer-than-n` | `measured`, `limit` | topN with `measured` numbers and `n` = `limit` |
+| `lookup-not-unique` | `measured` | the key matches `measured` rows |
+| `lookup-unreadable` | `rows` | the found cell is not a number or a date |
+| `empty-operand` | `rows` | band or daysSince rows with a blank cell and no `allowEmpty` |
+| `no-band` | `rows` | rows in no band; when `empty-operand` also applies, that one is given |
+
+Every form of an `ok` answer is green in `checkStep` on the same table (a topN tie: `rows` plus the first `take` tied rows), as long as no claimed list or map passes the 100,000 entries a claim may hold. That is ONE form at a time: for topN (`{ rows, values }`) and `rows` with `keyColumn` (`{ rows, keys }`), handing the whole `answer` object in as the claim is red `claim-malformed` (`duplicates` takes both its forms together). An answer can be longer than that.
+
+### 16.2 Exact sums
+
+`sum`, `sumIf`, `average`, `averageIf`, `groupTotals`, `percentOfTotal` and the mean of the two middle values of `median` are computed in exact decimal math on the cells' text and converted once, to the nearest JS number, at the end. Cells are put in `median` order by the double they read as; among cells that read as the same double, sheet order decides which is the middle one. The compare with the claim and its tolerance are unchanged. Which cells are readable is unchanged; a number cell of more than 400 digits enters a sum as the double it reads as. `min`, `max`, `topN`, `lookup`, conditions, `rowMath` and `diff` are as before, and so are the formula ops (already exact).
+
+**Grades that change** compared with 0.46.0. All need numbers that floating point cannot hold or rounds, or a total too large for one:
+
+- Large cells that cancel out: `1e16`, `1`, `-1e16` sums to 1 (was 0). So a claim of 0 that was green is now red.
+- Cells with more digits than a double keeps (about 17 significant digits), where the difference shows: `10000000000000001` and `-10000000000000000` sum to 1 and have median 0.5 (both were 0).
+- A running sum that overflowed although the true sum fits is now compared (was `value-overflow`).
+- `average` and `averageIf` of cells whose total is too large to be a number now give the mean (was `value-overflow`). `sum` of the same cells is still `value-overflow`, and so is `percentOfTotal`.
+- `percentOfTotal` with a true total of 0 (`0.1`, `0.2`, `-0.3`) is `no-values` (a percent of the leftover float noise was computed). The reverse also happens: a total that floating point read as 0 but is not (the two cancel cases above, or cells below the smallest double) now gives a percent (was `no-values`).
+- With a signed `tolerance` near 0, cells that cancel to a small number: `100000000.01` and `-100000000` sum to 0.01, which is now green, and the float leftover `0.010000005...` is now red.
+
+`full.expected` shows the exact figure too, so its `value` or `total` can differ from 0.46.0 in the last digits with no change of verdict.
+
+### 16.3 `full.expected` lists
+
+Verdicts and gaps are unchanged. topN's `rows` dropped the tied rows when they fitted exactly (cells 9, 5, 5, 1 with `n: 3` gave one row); it now holds all n, and with `ties: "all"` every tied row, with `tied: null`. Lists are still cut at 200, but a cut list now says so everywhere: `totalsTotal`, `valuesTotal`, and `rowsTotal` inside `tied` are new. `earliest` and `latest` stay ISO there.
+
+### 16.4 SemVer surface (unreleased)
+
+`cellsAnswer`, its result shape and its `kind` values; exact sums; the new `full.expected` keys and the topN `rows` rule.
+
+## 17. Tables with typed cells (RULED #97 and #98, 2027-01-02; unreleased)
+
+Ruling #97 (rubric-prd.md §12), hamr; asked by him after talks with bareoffice and bareloop. bareoffice reads an Excel sheet as a table whose cells know their kind. bareguard takes that table as it is. There is no dependency in either direction, no check gains a field, and every `rubricSha` and every result on a table of plain strings is unchanged.
+
+### 17.1 Input
+
+`opts.tables[name]`, `tableSha`, `cellsAnswer`, `formulaRows`, `checkTables`, `runTableChecks` and `tableText` also take bareoffice's `table()` shape:
+
+```
+{ headerRow, header: [cell], rows: [{ rowNumber, cells: [cell] }] }
+cell = a string, or { text, kind, formula? }
+```
+
+A string counts as kind `text`. `formula` and any other field are not read. `text` is a string and `kind` one of:
+
+| `kind` | `text` | Means |
+|---|---|---|
+| `text`, `bool`, `error` | any | read as that string, as today |
+| `number` | not blank and finite under `Number()` | a stored number |
+| `date` | any | a stored date or time |
+| `empty` | `""` | a blank cell |
+| `none` | `""` | a formula with no stored result |
+| `merged` | `""` | a cell covered by a merged area |
+
+Anything else is `table-invalid` (`tableSha` gives null). Each property is read once.
+
+### 17.2 One step from cells to strings
+
+Before a check runs, one step turns the table into strings in the formats that check signs, and every op then works as it always has. Grading, `cellsAnswer`, `formulaRows` and `tableText` use the same step. A table of plain strings passes through untouched.
+
+- `number`: written out in full (`1e-7` reads `0.0000001`, `1e+21` has its 21 zeros). In a column signed `decimals` `","` the point is a comma, so 1.125 stays 1.125. Text written any other way (`" 5 "`) means the number `Number()` reads.
+- `date` that is a plain real `YYYY-MM-DD` day: written in the column's signed `dateFormats`, so an answer comes in the signed format and is valid as a claim; as it is when the column has none. A date with a time, and a time alone, are never rewritten, so they are unreadable in a date column.
+- The kind wins over the column: a `date` cell is unreadable in a number column and a `number` cell in a date column.
+- `text`, `bool`, `error`: their text. Text `"1.250,50"` still follows the signed style; `#N/A` is unreadable as a number.
+- `empty`: blank.
+
+Writing numbers out counts toward the 16 MiB cap (`table-too-large`).
+
+### 17.3 Headers, blank rows and size
+
+`headerRow` is what marks the office shape. When it is given it must be an integer >= 1 (`null`, which bareoffice gives for an empty sheet, is `table-invalid`, as is an empty header list) and every row comes after it. Then:
+
+- The rows missing between `headerRow` and the last row are put back as blank rows, so a sheet and its CSV give the same `rowCount`, `countEmpty` and `noEmptyRows`. They count toward the 500,000 cells, and the size is checked before any is built.
+- Header names may be empty or repeated. A check that names a repeated column is `stopped` `check-invalid` (`checkTables`: `not-a-column`). A `diff` needs unique names in both tables (`stopped` `table-invalid`; `checkTables`: `unreadable-table`).
+- A header cell is a name: its kind changes nothing and it is never rewritten. A `none` or `merged` header cell is an empty name.
+
+Without `headerRow`, duplicate headers are refused and gaps in `rowNumber` are left as gaps, as before.
+
+### 17.4 Cells with nothing to read: `no-result` and `merged-cell`
+
+A `none` or `merged` cell is never read as blank. When a column the check reads holds one, nothing is computed and no claim is read:
+
+| Cell kind | Gap and answer kind | The person's fix |
+|---|---|---|
+| `none` | `no-result` | open the file in Excel and save it |
+| `merged` | `merged-cell` | unmerge the cells and fill in the value |
+
+- What is read: the check's columns, in the rows in `range`; for `from`, `to` and `cell` only the addressed cell; for `diff` every column of both tables, and for `rowsAdded` / `rowsDeleted` only the key column. `rowCount` and `noEmptyRows` read no column, and a row holding such a cell is not an empty row.
+- It does not matter that a `where` would have left the row out, and `unreadable: "skip"` never skips it.
+- Grading: red with one gap per kind, `no-result` first, `items` as `"row:Column"` in table order (20 shown, `itemsTotal` past that). For a `diff` the item names its table, `"before:3:Column"` / `"after:3:Column"` (the prefix style of `key-not-unique`), the before table's cells first.
+- `cellsAnswer` and `formulaRows`: `{ ok: false, kind, bad: [{ row, column }] }`, uncapped, table order. With both kinds they give `no-result` with only its own cells.
+
+Example: "North" merged over rows 2 to 4 is in row 2 only. A `sumIf` of Sales where Region is "North" would take one row of three and look right. With `merged` cells it is red `merged-cell` for rows 3 and 4.
+
+### 17.5 The hash
+
+`tableSha` of a table of plain strings is unchanged. A `text`, `bool`, `error` or `empty` cell hashes as the same string. A `number`, `date`, `none` or `merged` cell goes in as a `[kind, text]` pair, which no string can spell, so `"5"` the text, 5 the number and `"5"` the date all differ. Blank rows put back are hashed like any row. `formula`, `headerRow` itself and header kinds are not in the hash. The same table gives the same hash after `JSON.stringify` and `JSON.parse`.
+
+### 17.6 `tableText(table, { dateFormats?, decimals? })`
+
+The step of 17.2, exported, to read or print a typed table.
+
+`{ ok: true, header: string[], rows: [{ rowNumber, cells: string[] }], noResult: [{ row, column, index }], merged: [{ row, column, index }] }`. Blank rows are put back, numbers and dates are in the formats given (`YYYY-MM-DD` and `"."` where none is given), and `none` and `merged` cells are `""`. The two lists hold every such cell of EVERY column, by row then column; `column` is the header text, which may be empty or repeated, so `index` (from 0) says which column. A table of plain strings comes back with equal content and both lists empty.
+
+The options are checked by `createRubric`'s own rules for `dateFormats` and `decimals`. It never throws:
+
+| `kind` | Fields | When |
+|---|---|---|
+| `check-invalid` | | options that are not a plain object, another key, a list `createRubric` would refuse, a column in both lists, or a column the table lacks or has twice |
+| `table-invalid` | | the table is missing or malformed |
+| `table-too-large` | `measured`, `limit` | over 500,000 cells or 16 MiB of text, blank rows and written-out numbers included |
+
+**For reading and printing only. Give the checks the ORIGINAL table: in this text a `none` or `merged` cell looks blank.** When both lists are empty, and header names are unique, a check gives the same result on `{ header, rows }` from `tableText` with its own formats as on the typed table (their `tableSha` differs, so sign the one you pass), except that only the typed table can be red `written-differently` (§17.9): in plain strings the kinds are gone.
+
+### 17.7 Known limits
+
+bareguard cannot see these:
+
+- A group name written once with plain blank cells below it (not merged): the rows below are blank.
+- A merge in the header ("Sales" over A1:B1) leaves the second column with no name, so a `sum` of "Sales" adds column A only and is green; unmerge the header and name each column.
+- A row whose only non-blank cell is `merged` is not an empty row (§17.4), so `noEmptyRows` is green for it, while the same row with a plain blank cell is red `empty-rows`.
+- A formula's stored result may be old; a save can change `TODAY`, `RAND` or a stale value.
+- A number is the STORED value, not the rounded one Excel shows (`0.30000000000000004`).
+- Total rows are rows like any other, and so are hidden and filtered rows.
+- A currency or unit held only in the number format.
+- Two tables on one sheet.
+- Names that differ by a space or by case are different names.
+- A title above the header, when `headerRow` is not passed to bareoffice.
+- Numbers stored as text are counted, though Excel's `SUM` leaves them out.
+- A date with a time is unreadable in a date column (common in exports).
+- A column of only real dates reads under every signed format, so a format detector must look at `kind`.
+- A `diff` compares the strings, so a number 5 that became the text "5" is not a change. Of a `diff`, `written-differently` (§17.9) covers only the `where` of `newColumnRule`: not its key alignment, `exceptKeys` or the cell compare.
+- **A date shown as a month, a month with a year, or a weekday ("June", "Jun-26", "Monday") is not recognised** (hamr's decision). A text check for it can find nothing, and a claim of nothing is then green. Write a date check as a date, not as text, with `dateFormats`: `dateOn` for ONE day, `dateBetween` for a span. A month such as June is a `dateBetween` range WITH a year, so this is not a one-for-one swap.
+- **A length of time is not recognised either** (hamr: handled later). A cell shown as "36:00" (`[h]:mm`) is a stored number of days (`1.5`), so a `sumIf` where it equals "36:00" is 0 and a claim of 0 is green. Compare the stored days (36 hours is `1.5`), not the shown text; `sum` of such a column adds days, not hours.
+- A word that is a currency code, written before a number ("TRY 5"), reads as money, so it can be red against a stored 5.
+- `written-differently` (§17.9) also does not read: unit words ("5 kg", "Week 12"), a year alone, a day and month without a year, ordinals ("4th"), "de" in a Spanish long date, a date inside longer text, a time after the date, scientific notation ("1.25E+11"), fractions ("1 1/4"), "-" for zero, currency marks that are not a symbol or an ISO code ("kr", "Rs"), or a number format that shows words. Two number cells that are both SHOWN as 0.30 but stored differently are still two values.
+- `written-differently` can be red where the text was right: `15` is red against a stored 15.2 even when a 15 cell exists. Compare as a number or date (`eq`, `dateOn`) instead.
+
+Not built: a count of formula cells (the harness holds the table and can count), a total-row guess, reading CSV, and any Word code. A Word file needs none: join its paragraphs with `"\n"` and use that text as a `cited` source.
+
+### 17.8 SemVer surface (unreleased)
+
+The typed cell form and its eight kinds; `headerRow` and what it turns on; the conversion of 17.2; the gap kinds `no-result` and `merged-cell`; the hash of typed cells; `tableText`, its result shape and its `kind` values; the gap and answer kind `written-differently` and what it reads (§17.9, may get narrower).
+
+### 17.9 Written differently: `written-differently` (RULED #98, 2027-01-02; unreleased)
+
+Ruling #98 (rubric-prd.md §12), hamr; agreed with bareloop and bareoffice. A `number` or `date` cell reaches a TEXT compare as its stored string (`1250`, `2026-03-04`). People write what the sheet shows (`1,250`, `04/03/2026`). That silently matched nothing: a `sumIf` of 0 was green where the true sum was 5, and `noDuplicates` was green on the number 2 beside the text `2.00`. Such a check is now red. Nothing is ever matched by value and nothing is guessed.
+
+**The test.** A text "could be" a stored cell when the string the check sees for that cell (after §17.2, so signed `dateFormats` and `decimals` are already applied) is NOT the text, and under at least one reading the text is that cell's value as shown. A blank text never counts.
+
+- Number readings: outer spaces; spaces (no-break and narrow no-break too) and apostrophes between digits; a leading or trailing minus or plus; brackets as negative; a currency symbol and an ISO 4217 currency code (upper case, from the runtime's own list), at most one of each, before or after; `%` (the value and the value / 100); either `.` or `,` as the decimal mark with the other as thousands mark (`1,250` is 1250 and 1.25; lakh grouping `12,34,567` too); leading zeros.
+- A signed format settles the reading. When the check signs `decimals` for the column and the text reads under that decimal mark, only that mark is read (under `","` the text `1,250` is 1.25, not 1250, and `1.250` is 1250; under `"."` `1,250` is only 1250); a text that does not read under it at all (`12.5` under `","`) keeps both marks. When it signs `dateFormats` for the column and the text reads as a real day in that format, it means that day only, with no other day order; a text that does not read in the format keeps every reading. A column with no signed format keeps every reading. This holds for signed texts, phrases and text cells alike.
+- Rounding: a text with d decimals is any number that rounds to it at d decimals, halves going either way (`33.33` is 33.333333333333336; `1250` is 1250.4; `15%` is 0.1512).
+- Date readings: day, month and year in numbers, in both day orders and year first, separated by `/` `.` `-` or a space, 1 or 2 digit day and month, 2 or 4 digit year (a 2-digit year is any century); day, month name, year and month name, day, year, with the month names and short forms of every built-in language (`en de fr es it pt nl`). A date cell with a time counts as its day. A time alone has no day.
+
+**Not recognised.** A date shown as a month, a month with a year, or a weekday ("June", "Jun-26", "Monday"): a text check for it can find nothing and a claim of nothing is green. Write a date check as a date, not as text, with `dateFormats`: `dateOn` for ONE day, `dateBetween` for a span. A month such as June is a `dateBetween` range WITH a year, so this is not a one-for-one swap. A length of time is not recognised either: "36:00" is stored as `1.5` days, so compare that number, not the shown text. The other forms not read are in §17.7.
+
+**`found`.** A text `needle` is not red when some cell in the rows in `range` is exactly that string, as `found` itself compares it: "true" is right then, whatever else the column holds (text "€8" and the number 8, needle "€8").
+
+**Where.** Only `number` and `date` cells count, only in the rows in `range`, and only in columns the check reads as text. A table with none of those cells is handled exactly as before.
+
+| Read as text | What is tested | `bad` names |
+|---|---|---|
+| `where` `equals`, formula `equals`, `found` with a text needle that no cell is exactly, `lookup` `keyValue` | the signed text against each number or date cell of that column | those number or date cells |
+| `duplicates`, table `noDuplicates`, `uniqueCount` as text, `groupTotals` `groupColumn`, `rows` `keyColumn` as text | each text cell of the column against its number and date cells | those text cells |
+| formula `containsPhrase` | see below | every number and date cell of the column |
+| `diff` `newColumnRule` `where` `equals` | the signed text against each number or date cell of that column of the `after` table | those cells |
+
+`containsPhrase` compares in its own folded form (case, NFC, spaces), so a cell that folds to the phrase is the same spelling. It is red when the phrase could be a number or date cell of the column; or the column holds a number cell and the phrase reads as a number but is not plain digits (a currency, thousands marks, leading zeros; the point is a comma in a column signed `decimals` `","`); or the column holds a date cell and the phrase reads as a date that is not in the column's signed format (`YYYY-MM-DD` when none is signed).
+
+It does not matter that another condition would have left the row out. Of a `diff`, only the `where` of `newColumnRule` is tested (§17.7).
+
+**Results.** Found before any claim is read or anything is computed, after `no-result` and `merged-cell`, which win. Grading: red, one gap, `items` as `"row:Column"` (for a `diff`, `"after:row:Column"`) in table order, 20 shown with `itemsTotal` past that. `cellsAnswer` and `formulaRows`: `{ ok: false, kind: "written-differently", bad: [{ row, column }] }`, uncapped. The fix is to write the text the stored way, or, where the text is already that (a plain `15` beside a stored 15.2), to compare as a number or date (`eq`, `dateOn`) instead of as text.
+
+**Cost.** Linear in the cells for signed texts (the number of signed texts is capped); a column compared with itself sorts its numbers once and searches them, so n log n. Texts over 64 characters are not read: every form above is shorter.
+
+This gap may get NARROWER in a later release (a reading that turns out to be noise can be dropped).
