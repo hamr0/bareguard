@@ -240,6 +240,16 @@ for (const [kindCell, kind] of [[NONE, "no-result"], [MERGED, "merged-cell"]]) {
     assert.deepEqual(kinds(await grade(Df("rowsAdded", { n: 0 }), clean, {}, key)), [kind]);
   });
 
+  test(`3. ${kind}: a diff item names its table, before-table cells first; one table's checks do not`, async () => {
+    const before = office(["Id", "V"], [[S("a"), N(1)], [S("b"), kindCell]]);
+    const after = office(["Id", "V"], [[S("a"), kindCell], [S("b"), N(1)]]);
+    const items = async (check, t, u) => (await grade(check, t, {}, u)).gaps[0].items;
+    assert.deepEqual(await items(Df("onlyColumnsChanged", { columns: ["V"] }), before, after), ["before:3:V", "after:2:V"]);
+    const keys = office(["Id", "V"], [[kindCell, N(1)]]);
+    assert.deepEqual(await items(Df("rowsDeleted", { n: 0 }), keys, keys), ["before:2:Id", "after:2:Id"]);
+    assert.deepEqual(await items(Tb("noEmpty", { column: "V" }), before), ["3:V"]);
+  });
+
   test(`3. ${kind}: 20 items plus itemsTotal in grading, every cell in cellsAnswer, table order`, async () => {
     const t = office(["A", "B"], Array.from({ length: 25 }, () => [kindCell, kindCell]));
     const check = C("sumIf", { column: "B", where: [{ column: "A", cmp: "notEmpty" }] });

@@ -674,7 +674,7 @@ A `none` or `merged` cell is never read as blank. When a column the check reads 
 
 - What is read: the check's columns, in the rows in `range`; for `from`, `to` and `cell` only the addressed cell; for `diff` every column of both tables, and for `rowsAdded` / `rowsDeleted` only the key column. `rowCount` and `noEmptyRows` read no column, and a row holding such a cell is not an empty row.
 - It does not matter that a `where` would have left the row out, and `unreadable: "skip"` never skips it.
-- Grading: red with one gap per kind, `no-result` first, `items` as `"row:Column"` in table order (20 shown, `itemsTotal` past that). For a `diff` the item does not say which table.
+- Grading: red with one gap per kind, `no-result` first, `items` as `"row:Column"` in table order (20 shown, `itemsTotal` past that). For a `diff` the item names its table, `"before:3:Column"` / `"after:3:Column"` (the prefix style of `key-not-unique`), the before table's cells first.
 - `cellsAnswer` and `formulaRows`: `{ ok: false, kind, bad: [{ row, column }] }`, uncapped, table order. With both kinds they give `no-result` with only its own cells.
 
 Example: "North" merged over rows 2 to 4 is in row 2 only. A `sumIf` of Sales where Region is "North" would take one row of three and look right. With `merged` cells it is red `merged-cell` for rows 3 and 4.

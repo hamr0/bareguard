@@ -918,23 +918,24 @@ export function columnRefs(c) {
 /**
  * RULED #97: the NO_ANSWER cells a check reads, per kind in NO_ANSWER order and in table order, or null when there are none. A check
  * reads its columns' cells in the rows in range; a `from` / `to` / `cell` address only its own cell; a diff every column of both
- * tables (its row ops only the key column). Found before any claim is read or anything is computed.
+ * tables (its row ops only the key column), and each of a diff's cells names its table in `side`, the before table's first. Found
+ * before any claim is read or anything is computed.
  * @param {string} rule @param {any} c a validated check @param {any[]} tables the snapshots it reads
- * @returns {{kind: string, bad: {row: number, column: string}[]}[]|null}
+ * @returns {{kind: string, bad: {row: number, column: string, side?: "before"|"after"}[]}[]|null}
  */
 function heldCells(rule, c, tables) {
   if (!tables.some((t) => t.held)) return null;
-  const found = new Map(Object.keys(NO_ANSWER).map((k) => [k, /** @type {{row: number, column: string}[]} */ ([])]));
-  const scan = (t, rows, cols) => {
+  const found = new Map(Object.keys(NO_ANSWER).map((k) => [k, /** @type {{row: number, column: string, side?: "before"|"after"}[]} */ ([])]));
+  const scan = (t, rows, cols, side) => {
     for (const r of rows) {
       if (r.kinds === undefined) continue;
-      for (const i of cols) found.get(r.kinds[i])?.push({ row: r.rowNumber, column: t.header[i] });
+      for (const i of cols) found.get(r.kinds[i])?.push({ row: r.rowNumber, column: t.header[i], ...(side === undefined ? {} : { side }) });
     }
   };
   const inOrder = (cols) => [...new Set(cols)].sort((a, b) => a - b);
   if (rule === "diff") {
     const keyOnly = c.op === "rowsAdded" || c.op === "rowsDeleted";
-    for (const t of tables) scan(t, t.rows, keyOnly ? [colIdx(t, c.keyColumn)] : t.header.map((_, i) => i));
+    tables.forEach((t, n) => scan(t, t.rows, keyOnly ? [colIdx(t, c.keyColumn)] : t.header.map((_, i) => i), n === 0 ? "before" : "after"));
   } else {
     const [t] = tables;
     const refs = columnRefs(c);
@@ -2415,7 +2416,7 @@ export function evaluate(rule, check, env) {
       throw e;
     }
     const read = readTables(rule, check, env.table);
-    if (read.held !== null) for (const h of read.held) gap(ctx, h.kind, h.bad.map((x) => `${x.row}:${x.column}`));
+    if (read.held !== null) for (const h of read.held) gap(ctx, h.kind, h.bad.map((x) => `${x.side === undefined ? "" : `${x.side}:`}${x.row}:${x.column}`));
     else {
       const strings = { table: (name) => read.tables.get(name), claim: env.claim };
       if (rule === "cells") runCells(check, strings, ctx);
