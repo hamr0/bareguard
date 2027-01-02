@@ -123,7 +123,7 @@ About 30 ops in all, so `rubricVocabulary` must describe each op's signed fields
 ## 5. Tolerance
 
 See §2: exact for counts, row sets, days and uniqueCount; absolute 0.005 default for float ops; a signed
-per-check `tolerance` overrides.
+per-check `tolerance` overrides. How sums are computed before that compare: §16.2 (unreleased).
 
 ## 6. OPEN (after the build)
 
@@ -542,3 +542,73 @@ Never in `gaps`, the audit line or the humanChannel ask; never cell text. BLANK 
 
 The check field `unreadable` and its value `"skip"`; the skippable rule of 15.2; `skipped` on `formulaRows` and `full.matches`; `skippedTotal`.
 
+## 16. The answer without a claim, and exact sums (RULED #96, 2027-01-02; unreleased)
+
+Ruling #96 (rubric-prd.md §12), hamr; requested by bareloop as BG-8. A harness that writes a report needs the figures themselves, not only a verdict on a worker's figures. Every `rubricSha` is unchanged and no check gains a field.
+
+### 16.1 `cellsAnswer(check, tables, inputs?)`
+
+Every `cells` op, no claim, never throws. It is the grading evaluator without the compare step: each op has one compute step, which grading follows with the compare and `cellsAnswer` does not. There is no second evaluator. `inputs` is as in `formulaRows` (§14.5).
+
+Success is `{ ok: true, answer, blank, tied?, unknown?, skipped? }`. `answer` is the claim shape of the op with every form filled and nothing cut:
+
+| Op | `answer` |
+|---|---|
+| count, countEmpty, countIf, rowCount, uniqueCount, sum, sumIf, average, averageIf, median, min, max, percentOfTotal, daysBetween, daysSince with `cell`, formula with `aggregate` | `{ value: number }` |
+| found | `{ value: boolean }` |
+| lookup | `{ value }`: a number for `valueKind` number, else the cell's own text |
+| earliest, latest | `{ value }`: the cell's own text, from the first row that holds the date, so it is valid as a claim |
+| rows | `{ rows }`, plus `keys` when `keyColumn` is signed (`keys[i]` belongs to `rows[i]`) |
+| formula without `aggregate` | `{ rows }` |
+| topN | `{ rows, values }` |
+| duplicates | `{ values, rows }`: values first seen first, rows ascending; the two are not paired |
+| groupTotals | `{ totals: [{ group, total }] }`, in the order of each group's first counted row |
+| band, daysSince with `column` | `{ bands: { "<row>": name } }`, `{ days: { "<row>": n } }` |
+
+topN: `values` always holds all n, best first. When the rows tied at the cut all fit, `rows` holds all n, best first, `rows[i]` matches `values[i]`, and there is no `tied`. When they do not fit, `rows` holds only the rows that certainly belong (it may be empty), `tied: { rows, take }` names the tied rows in sheet order (the certain rows plus any `take` of them is a complete answer), and the `values` from index `rows.length` on all equal the cut. With `ties: "all"` every tied row is in `rows`, which can then be longer than `values`, and there is no `tied`.
+
+`blank`, always an array of ascending row numbers: the rows whose cell in the op's OWN column was blank and so was not counted, among the rows the op looks at (the matching rows when it has a `where`; every row in range for percentOfTotal; the aggregated column for formula). It is `[]` for the ops with no such column: countIf, countEmpty, rowCount, rows, found, lookup, daysBetween, daysSince with `cell`. A blank in a `where` column is never listed. A formula answer also has `unknown` and, when the check signs `unreadable`, `skipped`, as `formulaRows` gives them.
+
+No answer is `{ ok: false, kind, ... }` with no figure and no partial list:
+
+| `kind` | Fields | When |
+|---|---|---|
+| `check-invalid` | | not a `cells` check as `createRubric` would accept it (`id` is not validated), hostile or unclonable input, a column or row the table does not have, an unreadable `inputs` |
+| `table-invalid` | | the table is missing or malformed |
+| `sha-mismatch` | | `inputs` names the table with another sha256 (without `inputs` the hash is not checked) |
+| `table-too-large` | `measured`, `limit` | over the size caps (`formulaRows` calls this `table-invalid`) |
+| `formula-too-large` | `measured`, `limit` | over the formula work limit (§14.3) |
+| `unreadable-cell` | `bad: [{ row, column }]` | every unreadable cell the check reads, by row then column, with no cap; it wins over the kinds below. For `rows` with `valueKind: "number"` this includes an unreadable key cell |
+| `div-zero` | `rows` | formula rows dividing by zero |
+| `no-values` | | average, averageIf, median, min, max, earliest, latest, or a formula average, min or max over no values; percentOfTotal with a total of 0 |
+| `value-overflow` | `rows` (groupTotals only: the first row of each such group) | the computed value is too large to be a number |
+| `fewer-than-n` | `measured`, `limit` | topN with `measured` numbers and `n` = `limit` |
+| `lookup-not-unique` | `measured` | the key matches `measured` rows |
+| `lookup-unreadable` | `rows` | the found cell is not a number or a date |
+| `empty-operand` | `rows` | band or daysSince rows with a blank cell and no `allowEmpty` |
+| `no-band` | `rows` | rows in no band; when `empty-operand` also applies, that one is given |
+
+Every form of an `ok` answer is green in `checkStep` on the same table (a topN tie: `rows` plus the first `take` tied rows), as long as no claimed list or map passes the 100,000 entries a claim may hold. An answer can be longer than that.
+
+### 16.2 Exact sums
+
+`sum`, `sumIf`, `average`, `averageIf`, `groupTotals`, `percentOfTotal` and the mean of the two middle values of `median` are computed in exact decimal math on the cells' text and converted once, to the nearest JS number, at the end. The compare with the claim and its tolerance are unchanged. Which cells are readable is unchanged; a number cell of more than 400 digits enters a sum as the double it reads as. `min`, `max`, `topN`, `lookup`, conditions, `rowMath` and `diff` are as before, and so are the formula ops (already exact).
+
+**Grades that change** compared with 0.46.0. All need numbers a floating-point sum cannot hold, or a total too large for one:
+
+- Large cells that cancel out: `1e16`, `1`, `-1e16` sums to 1 (was 0). So a claim of 0 that was green is now red.
+- Cells with more digits than a double keeps (about 17 significant digits), where the difference shows: `10000000000000001` and `-10000000000000000` sum to 1 and have median 0.5 (both were 0).
+- A running sum that overflowed although the true sum fits is now compared (was `value-overflow`).
+- `average` and `averageIf` of cells whose total is too large to be a number now give the mean (was `value-overflow`). `sum` of the same cells is still `value-overflow`, and so is `percentOfTotal`.
+- `percentOfTotal` with a true total of 0 (`0.1`, `0.2`, `-0.3`) is `no-values` (a percent of the leftover float noise was computed). The reverse also happens: a total that floating point read as 0 but is not (the two cancel cases above, or cells below the smallest double) now gives a percent (was `no-values`).
+- With a signed `tolerance` near 0, cells that cancel to a small number: `100000000.01` and `-100000000` sum to 0.01, which is now green, and the float leftover `0.010000005...` is now red.
+
+`full.expected` shows the exact figure too, so its `value` or `total` can differ from 0.46.0 in the last digits with no change of verdict.
+
+### 16.3 `full.expected` lists
+
+Verdicts and gaps are unchanged. topN's `rows` dropped the tied rows when they fitted exactly (cells 9, 5, 5, 1 with `n: 3` gave one row); it now holds all n, and with `ties: "all"` every tied row, with `tied: null`. Lists are still cut at 200, but a cut list now says so everywhere: `totalsTotal`, `valuesTotal`, and `rowsTotal` inside `tied` are new. `earliest` and `latest` stay ISO there.
+
+### 16.4 SemVer surface (unreleased)
+
+`cellsAnswer`, its result shape and its `kind` values; exact sums; the new `full.expected` keys and the topN `rows` rule.

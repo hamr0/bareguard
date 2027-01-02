@@ -274,6 +274,11 @@ Red from the claim: `claim-missing`, `claim-malformed`, `claim-unreadable`, `cla
 | `latest` | the latest date of a column (`{ value: "<date>" }`) | `value-mismatch`, `no-values` |
 | `formula` | a signed formula tree (below): the matching rows (`{ rows }`), or one value over them with `aggregate` (`{ value }`) | `rows-missing`, `rows-extra`, `rows-duplicated`, `value-mismatch`, `no-values`, `unreadable-cell`, `div-zero` |
 
+### The answer without a claim, and exact sums (ruling #96, unreleased)
+- `cellsAnswer(check, tables, inputs?)` gives the whole computed answer of any `cells` check: `{ ok: true, answer, blank, tied?, unknown?, skipped? }`, `answer` being the claim shape with every form filled and nothing cut, and green as a claim (up to the 100,000 entries a claim may hold). No answer is `{ ok: false, kind, ... }` with no figure. Every shape and `kind`: `cells-prd.md` §16.
+- `sum`, `sumIf`, `average`, `averageIf`, `groupTotals`, `percentOfTotal` and `median`'s middle two are exact decimal math, rounded once to a JS number. This changes the grade only for numbers floating point cannot hold (large cells that cancel, more than about 17 significant digits, a total too large for a number, a `percentOfTotal` total of 0, a `tolerance` near 0 on cells that cancel): `cells-prd.md` §16.2 lists each.
+- `full.expected` of `topN` lists every row that certainly belongs; a list cut at 200 carries a `...Total`.
+
 ### `table`: no claim, checks the table itself
 Fields: `table`, `op`, plus the op's fields. Example: `{ id: "ids-unique", rule: "table", table: "t", op: "noDuplicates", column: "Id" }`
 
