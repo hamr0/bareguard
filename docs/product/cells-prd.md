@@ -705,6 +705,8 @@ The options are checked by `createRubric`'s own rules for `dateFormats` and `dec
 bareguard cannot see these:
 
 - A group name written once with plain blank cells below it (not merged): the rows below are blank.
+- A merge in the header ("Sales" over A1:B1) leaves the second column with no name, so a `sum` of "Sales" adds column A only and is green; unmerge the header and name each column.
+- A row whose only non-blank cell is `merged` is not an empty row (§17.4), so `noEmptyRows` is green for it, while the same row with a plain blank cell is red `empty-rows`.
 - A formula's stored result may be old; a save can change `TODAY`, `RAND` or a stale value.
 - A number is the STORED value, not the rounded one Excel shows (`0.30000000000000004`).
 - Total rows are rows like any other, and so are hidden and filtered rows.
