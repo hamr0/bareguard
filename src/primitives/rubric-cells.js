@@ -15,6 +15,7 @@ import { EN_MONTHS_3, MONTH_LANGS, RE_ISO, isRealDay } from "./rubric-months.js"
 import { isNonArrayObject } from "./plain-object.js";
 import { parseGrammar, decToString, plainDecimal, addDecimal, joinDecimals, decimalNumber, ratioNumber } from "./rubric-decimal.js";
 import { foldCarry } from "./rubric-carry.js";
+import { writtenReadings, storedCell, couldBe, writtenIndex } from "./rubric-written.js";
 import { checkFormula, walkFormula, evalFormula, ratOfDec, ratOfInt, addDecimalRat, averageRat, compareRat, ratToNumber, BLANK, BAD, PERCENT_AS } from "./rubric-formula.js";
 
 // --- constants ---------------------------------------------------------------
@@ -56,6 +57,7 @@ const NO_ANSWER = Object.freeze({ none: { gap: "no-result", list: "noResult" }, 
 const CELL_KINDS = Object.freeze(["text", "number", "date", "bool", "error", "empty", ...Object.keys(NO_ANSWER)]);
 /** What the evaluators see in a no-answer cell they do not read: only `noEmptyRows` can, and such a row is not empty. */
 const NOT_BLANK = "#NO-ANSWER";
+const WRITTEN = "written-differently"; // RULED #98: the gap and answer kind of `writtenCells`
 
 // --- readers (SemVer surface: changing them changes verdicts) ------------------
 
@@ -953,6 +955,87 @@ function heldCells(rule, c, tables) {
 }
 
 /**
+ * RULED #98: the cells of a column the check reads AS TEXT whose number or date is written another way than the text they are compared
+ * with, so the compare would silently miss (`couldBe`, rubric-written.js). Rows in range; never for a diff. A signed literal and a
+ * phrase name the stored number or date cells; a column compared with itself names the text cells. Found after `heldCells`, before
+ * any claim is read or anything is computed. A table with no number or date cell costs nothing.
+ * @param {string} rule @param {any} c a validated check @param {any} t the snapshot (kinds) @param {any} text its strings, as the evaluators see them
+ * @returns {{kind: string, bad: {row: number, column: string, side?: "before"|"after"}[]}[]|null}
+ */
+function writtenCells(rule, c, t, text) {
+  if (rule === "diff" || t.chars === undefined) return null;
+  const literals = []; // [column, signed text]
+  const phrases = []; // [column, signed phrase]
+  if (Array.isArray(c.where)) {
+    for (const w of c.where) if (w.cmp === "equals") literals.push([w.column, w.value]);
+  } else if (c.where !== undefined) {
+    walkFormula(c.where, (node) => {
+      if (node?.op === "equals") literals.push([node.col, node.text]);
+      else if (node?.op === "containsPhrase") phrases.push([node.col, node.phrase]);
+    });
+  }
+  if (c.op === "found" && c.valueKind !== "number") literals.push([c.column, c.needle]);
+  if (c.op === "lookup") literals.push([c.keyColumn, c.keyValue]);
+  // the column an op compares with itself, as text
+  const own = c.op === "noDuplicates" || c.op === "duplicates" || (c.op === "uniqueCount" && c.valueKind !== "number") ? c.column
+    : c.op === "groupTotals" ? c.groupColumn
+    : c.op === "rows" && c.valueKind !== "number" ? c.keyColumn
+    : undefined;
+
+  const rows = scoped(t, c);
+  const columns = new Map(); // column index -> { stored: its number and date cells, plain: its other non-blank cells }
+  const read = (name) => {
+    const i = colIdx(t, name);
+    let col = columns.get(i);
+    if (col === undefined) {
+      col = { i, stored: [], plain: [] };
+      for (const r of rows) {
+        const kind = r.kinds?.[i];
+        const s = text.byRow.get(r.rowNumber).cells[i];
+        if (kind === "number" || kind === "date") col.stored.push({ row: r.rowNumber, ...storedCell(kind, r.cells[i], s) });
+        else if (!isBlank(s)) col.plain.push({ row: r.rowNumber, s });
+      }
+      columns.set(i, col);
+    }
+    return col;
+  };
+  const width = t.header.length;
+  const found = new Set(); // row * width + column, so sorting gives table order
+  const flag = (col, cell) => found.add(cell.row * width + col.i);
+
+  for (const [name, literal] of literals) {
+    const col = read(name);
+    if (col.stored.length === 0) continue;
+    const readings = writtenReadings(literal);
+    for (const cell of col.stored) if (couldBe(readings, cell)) flag(col, cell);
+  }
+  for (const [name, phrase] of phrases) {
+    const col = read(name);
+    if (col.stored.length === 0) continue;
+    // containsPhrase matches folded (case, NFC, spaces), so "the same spelling" does too
+    const readings = writtenReadings(phrase);
+    const folded = foldCarry(phrase);
+    const plain = decOf(c, name) === "," ? /^(0|[1-9]\d*)(,\d+)?$/ : /^(0|[1-9]\d*)(\.\d+)?$/;
+    const format = (c.dateFormats ?? []).find((e) => e.column === name)?.format ?? "YYYY-MM-DD";
+    const other = (readings.numbers.length > 0 && !plain.test(phrase) && col.stored.some((x) => x.v !== undefined))
+      || (readings.dates.length > 0 && readCellDate(phrase, format) === null && col.stored.some((x) => x.v === undefined));
+    if (other || col.stored.some((cell) => couldBe(readings, cell) && (cell.folded ??= foldCarry(cell.s)) !== folded)) {
+      for (const cell of col.stored) flag(col, cell);
+    }
+  }
+  if (own !== undefined) {
+    const col = read(own);
+    if (col.stored.length > 0) {
+      const has = writtenIndex(col.stored);
+      for (const cell of col.plain) if (has(writtenReadings(cell.s))) flag(col, cell);
+    }
+  }
+  if (found.size === 0) return null;
+  const bad = [...found].sort((a, b) => a - b).map((at) => ({ row: Math.floor(at / width), column: t.header[at % width] }));
+  return [{ kind: WRITTEN, bad }];
+}
+
+/**
  * The tables a validated check reads, as the evaluators see them (name -> table of strings), or the cells that give it no answer.
  * @param {string} rule @param {any} c @param {(name: string) => any} table returns a snapshot or throws Stop/Big
  */
@@ -963,7 +1046,10 @@ function readTables(rule, c, table) {
   if (rule === "diff") tables.forEach((t, i) => { if (new Set(t.header).size !== t.header.length) throw new Stop("table-invalid", `table ${clip(names[i])} has a duplicate header`); });
   const held = heldCells(rule, c, tables);
   if (held !== null) return { held };
-  return { held: null, tables: new Map(tables.map((t, i) => [names[i], textTable(t, c.dateFormats, c.decimals, NOT_BLANK)])) };
+  const strings = tables.map((t) => textTable(t, c.dateFormats, c.decimals, NOT_BLANK));
+  const written = writtenCells(rule, c, tables[0], strings[0]);
+  if (written !== null) return { held: written };
+  return { held: null, tables: new Map(strings.map((t, i) => [names[i], t])) };
 }
 
 /**
@@ -2440,7 +2526,7 @@ export function evaluate(rule, check, env) {
 }
 
 /** Gap kinds that say the TABLE (not the claim) is the problem; they sort first. */
-const DATA_KINDS = new Set([...Object.values(NO_ANSWER).map((k) => k.gap), "unreadable-cell", "empty-operand", "result-empty", "div-zero", "no-values", "no-rows-checked", "no-band", "lookup-unreadable", "lookup-not-unique", "value-overflow", "key-not-unique", "fewer-than-n", "table-too-large", "formula-too-large"]);
+const DATA_KINDS = new Set([...Object.values(NO_ANSWER).map((k) => k.gap), WRITTEN, "unreadable-cell", "empty-operand", "result-empty", "div-zero", "no-values", "no-rows-checked", "no-band", "lookup-unreadable", "lookup-not-unique", "value-overflow", "key-not-unique", "fewer-than-n", "table-too-large", "formula-too-large"]);
 
 /** Gap kinds minted by this module (the renderer's list; each has its own name, Law 12). */
 export const CELLS_GAP_KINDS = Object.freeze({
@@ -2465,6 +2551,7 @@ export const CELLS_GAP_KINDS = Object.freeze({
   "value-overflow": "computed value is too large to be a number",
   "no-result": "cells with a formula and no stored result",
   "merged-cell": "cells covered by a merged area",
+  [WRITTEN]: "text written differently from a stored number or date (write it the stored way)",
   "unreadable-cell": "unreadable cells",
   "empty-operand": "blank operands",
   "result-empty": "blank result cells",
