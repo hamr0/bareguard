@@ -1013,6 +1013,8 @@ function writtenCells(rule, c, t, text) {
   for (const [name, literal] of literals) {
     const col = read(name);
     if (col.stored.length === 0) continue;
+    // `found` asks only whether some cell is the needle: when one is, "true" is right whatever else the column holds
+    if (c.op === "found" && (col.stored.some((x) => x.s === literal) || col.plain.some((x) => x.s === literal))) continue;
     const readings = readingsOf(name, literal);
     for (const cell of col.stored) if (couldBe(readings, cell)) flag(col, cell);
   }

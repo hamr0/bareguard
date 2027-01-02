@@ -118,6 +118,21 @@ test("every signed text op: where (cells and table), formula equals, found, look
   assert.equal(ask(C("found", { column: "K", needle: "1,250", valueKind: "number" }), K(N(1250))).answer.value, true);
 });
 
+test("found: a cell that is exactly the needle settles it, text or number, within range", async () => {
+  const found = (extra = {}) => C("found", { column: "K", needle: "\u20ac8", ...extra });
+  for (const t of [K(S("\u20ac8"), N(8)), K(N(8), S("\u20ac8"))]) {
+    assert.equal(ask(found(), t).answer.value, true);
+    assert.equal((await grade(found(), t, { value: true })).verdict, "green");
+    assert.deepEqual((await grade(found(), t, { value: false })).gaps.map((g) => g.kind), ["value-mismatch"]);
+  }
+  // the number cell itself is the needle's string
+  assert.equal(ask(C("found", { column: "K", needle: "8" }), K(N(8), N("8.4"))).answer.value, true);
+  assert.deepEqual(flagged(found(), K(N(8), S("x"))), [2]);
+  assert.deepEqual(flagged(found({ range: { from: 3, to: 3 } }), K(S("\u20ac8"), N(8))), [3]);
+  // only found: an equals on the same column is still red
+  assert.deepEqual(flagged(sumIf("\u20ac8"), K(S("\u20ac8"), N(8))), [3]);
+});
+
 test("a column compared with itself names the text cells", () => {
   const t = K(N(2), S("2.00"), S("two"), N(1.4), S("1"), S(""), S("2"));
   const checks = [Tb("noDuplicates", { column: "K" }), C("duplicates", { column: "K" }), C("uniqueCount", { column: "K" }), C("groupTotals", { column: "V", groupColumn: "K" }), C("rows", { where: [{ column: "V", cmp: "gt", value: 0 }], keyColumn: "K" })];
