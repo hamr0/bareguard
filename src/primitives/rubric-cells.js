@@ -957,13 +957,14 @@ function heldCells(rule, c, tables) {
 /**
  * RULED #98: the cells of a column the check reads AS TEXT whose number or date is written another way than the text they are compared
  * with, so the compare would silently miss (`couldBe`, rubric-written.js). Rows in range; never for a diff. A signed literal and a
- * phrase name the stored number or date cells; a column compared with itself names the text cells. Found after `heldCells`, before
- * any claim is read or anything is computed. A table with no number or date cell costs nothing.
+ * phrase name the stored number or date cells; a column compared with itself names the text cells. A signed `decimals` or
+ * `dateFormats` entry for the column settles how a text is read. Of a diff, only `newColumnRule`'s `where`, on the after table.
+ * Found after `heldCells`, before any claim is read or anything is computed. A table with no number or date cell costs nothing.
  * @param {string} rule @param {any} c a validated check @param {any} t the snapshot (kinds) @param {any} text its strings, as the evaluators see them
  * @returns {{kind: string, bad: {row: number, column: string, side?: "before"|"after"}[]}[]|null}
  */
 function writtenCells(rule, c, t, text) {
-  if (rule === "diff" || t.chars === undefined) return null;
+  if ((rule === "diff" && c.op !== "newColumnRule") || t.chars === undefined) return null;
   const literals = []; // [column, signed text]
   const phrases = []; // [column, signed phrase]
   if (Array.isArray(c.where)) {
@@ -999,6 +1000,12 @@ function writtenCells(rule, c, t, text) {
     }
     return col;
   };
+  /** `writtenReadings` of a text compared with column `name`, under what the check signs for that column. */
+  const readingsOf = (name, s) => {
+    const format = (c.dateFormats ?? []).find((e) => e.column === name)?.format;
+    const day = format === undefined ? null : readCellDate(s, format);
+    return writtenReadings(s, (c.decimals ?? []).find((e) => e.column === name)?.decimal, day === null ? null : dayToIso(day));
+  };
   const width = t.header.length;
   const found = new Set(); // row * width + column, so sorting gives table order
   const flag = (col, cell) => found.add(cell.row * width + col.i);
@@ -1006,14 +1013,14 @@ function writtenCells(rule, c, t, text) {
   for (const [name, literal] of literals) {
     const col = read(name);
     if (col.stored.length === 0) continue;
-    const readings = writtenReadings(literal);
+    const readings = readingsOf(name, literal);
     for (const cell of col.stored) if (couldBe(readings, cell)) flag(col, cell);
   }
   for (const [name, phrase] of phrases) {
     const col = read(name);
     if (col.stored.length === 0) continue;
     // containsPhrase matches folded (case, NFC, spaces), so "the same spelling" does too
-    const readings = writtenReadings(phrase);
+    const readings = readingsOf(name, phrase);
     const folded = foldCarry(phrase);
     const plain = decOf(c, name) === "," ? /^(0|[1-9]\d*)(,\d+)?$/ : /^(0|[1-9]\d*)(\.\d+)?$/;
     const format = (c.dateFormats ?? []).find((e) => e.column === name)?.format ?? "YYYY-MM-DD";
@@ -1027,11 +1034,12 @@ function writtenCells(rule, c, t, text) {
     const col = read(own);
     if (col.stored.length > 0) {
       const has = writtenIndex(col.stored);
-      for (const cell of col.plain) if (has(writtenReadings(cell.s))) flag(col, cell);
+      for (const cell of col.plain) if (has(readingsOf(own, cell.s))) flag(col, cell);
     }
   }
   if (found.size === 0) return null;
-  const bad = [...found].sort((a, b) => a - b).map((at) => ({ row: Math.floor(at / width), column: t.header[at % width] }));
+  const side = rule === "diff" ? { side: /** @type {const} */ ("after") } : {};
+  const bad = [...found].sort((a, b) => a - b).map((at) => ({ row: Math.floor(at / width), column: t.header[at % width], ...side }));
   return [{ kind: WRITTEN, bad }];
 }
 
@@ -1047,7 +1055,8 @@ function readTables(rule, c, table) {
   const held = heldCells(rule, c, tables);
   if (held !== null) return { held };
   const strings = tables.map((t) => textTable(t, c.dateFormats, c.decimals, NOT_BLANK));
-  const written = writtenCells(rule, c, tables[0], strings[0]);
+  const n = rule === "diff" ? 1 : 0; // a diff's `where` (newColumnRule) reads the after table
+  const written = writtenCells(rule, c, tables[n], strings[n]);
   if (written !== null) return { held: written };
   return { held: null, tables: new Map(strings.map((t, i) => [names[i], t])) };
 }
@@ -2551,7 +2560,7 @@ export const CELLS_GAP_KINDS = Object.freeze({
   "value-overflow": "computed value is too large to be a number",
   "no-result": "cells with a formula and no stored result",
   "merged-cell": "cells covered by a merged area",
-  [WRITTEN]: "text written differently from a stored number or date (write it the stored way)",
+  [WRITTEN]: "text written differently from a stored number or date (write it the stored way, or compare with eq or dateOn)",
   "unreadable-cell": "unreadable cells",
   "empty-operand": "blank operands",
   "result-empty": "blank result cells",

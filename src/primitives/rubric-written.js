@@ -19,8 +19,11 @@ const NUMBER_FORMS = [
   { group: /\./g, re: /^(\d+|\d{1,3}(\.\d{3})+|\d{1,2}(\.\d\d)+\.\d{3})?(,\d*)?$/, mark: "," },
 ];
 
-/** Every number the text could be, each with half a unit of its last shown decimal (a shown number is a rounded one). */
-function numberReadings(text) {
+/**
+ * Every number the text could be, each with half a unit of its last shown decimal (a shown number is a rounded one).
+ * `decimal` = the column's signed decimal mark, the only one read then; undefined = both.
+ */
+function numberReadings(text, decimal) {
   let s = text;
   let neg = false;
   let pct = false;
@@ -47,7 +50,7 @@ function numberReadings(text) {
   const out = [];
   if (!/\d/.test(body)) return out;
   for (const f of NUMBER_FORMS) {
-    if (!f.re.test(body)) continue;
+    if ((decimal !== undefined && f.mark !== decimal) || !f.re.test(body)) continue;
     const plain = body.replace(f.group, "").replace(f.mark, ".");
     const dot = plain.indexOf(".");
     const v = (neg ? -1 : 1) * Number(plain);
@@ -82,11 +85,17 @@ function dateReadings(text) {
   return out;
 }
 
-/** What `text` could be read as: `{ text, numbers, dates }`. A blank or overlong text reads as nothing. */
-export function writtenReadings(text) {
+/**
+ * What `text` could be read as: `{ text, numbers, dates }`. A blank or overlong text reads as nothing. A signed format settles the
+ * reading: `decimal` = the column's signed decimal mark; `day` = the "YYYY-MM-DD" the text reads as in the column's signed date
+ * format (null = none signed, or the text does not read in it), and then that day is the only one.
+ * @param {string} text @param {string} [decimal] @param {string|null} [day]
+ */
+export function writtenReadings(text, decimal, day = null) {
   const t = text.trim();
   const read = t.length <= WRITTEN_MAX && /\d/.test(t);
-  return { text, numbers: read ? numberReadings(t) : [], dates: read ? dateReadings(t) : [] };
+  const dates = day !== null ? [day.split("-").map(Number).join("-")] : read ? dateReadings(t) : [];
+  return { text, numbers: read ? numberReadings(t, decimal) : [], dates };
 }
 
 /**

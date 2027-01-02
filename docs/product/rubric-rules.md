@@ -283,7 +283,7 @@ Red from the claim: `claim-missing`, `claim-malformed`, `claim-unreadable`, `cla
 - A table may be `{ headerRow, header, rows }` with `{ text, kind }` cells (`text number date bool error empty none merged`). Every table function and check takes it; numbers and dates are written in the formats the check signs, and blank rows are put back.
 - A `none` cell (formula with no stored result) or `merged` cell in a column the check reads is red `no-result` / `merged-cell`, never blank. Example: "North" merged over rows 2 to 4 would make a `sumIf` count one row of three; it is red instead.
 - `tableText(table, { dateFormats?, decimals? })` gives those strings, for reading and printing only: give the checks the original table.
-- A stored number or date written another way in a text compare (`equals "1,250"` on 1250, `"04/03/2026"` on a date, text `"2.00"` beside 2 in `noDuplicates`) is red `written-differently`, never a silent miss and never a match by value (ruling #98). Not for `diff` or the claim. Write the stored way.
+- A stored number or date written another way in a text compare (`equals "1,250"` on 1250, `"04/03/2026"` on a date, text `"2.00"` beside 2 in `noDuplicates`) is red `written-differently`, never a silent miss and never a match by value (ruling #98). A signed `decimals` or `dateFormats` entry for the column settles how the text is read. Of `diff`, only the `where` of `newColumnRule`; never the claim. Write the stored way, or compare as a number or date (`eq`, `dateOn`) instead of as text.
 - Shapes, hash, kinds and known limits: `cells-prd.md` §17.
 
 ### `table`: no claim, checks the table itself

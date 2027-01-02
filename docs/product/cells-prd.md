@@ -715,9 +715,10 @@ bareguard cannot see these:
 - Numbers stored as text are counted, though Excel's `SUM` leaves them out.
 - A date with a time is unreadable in a date column (common in exports).
 - A column of only real dates reads under every signed format, so a format detector must look at `kind`.
-- A `diff` compares the strings, so a number 5 that became the text "5" is not a change. `written-differently` (§17.9) does not cover `diff` at all: not its keys, `exceptKeys` or the `where` of `newColumnRule`.
+- A `diff` compares the strings, so a number 5 that became the text "5" is not a change. Of a `diff`, `written-differently` (§17.9) covers only the `where` of `newColumnRule`: not its key alignment, `exceptKeys` or the cell compare.
 - `written-differently` (§17.9) does not read: unit words ("5 kg", "Week 12"), a month or a year alone, a month without a year, weekdays, ordinals ("4th"), "de" in a Spanish long date, a date inside longer text, a time after the date, scientific notation ("1.25E+11"), fractions ("1 1/4"), "-" for zero, currency marks that are not a symbol or an ISO code ("kr", "Rs"), or a number format that shows words. Two number cells that are both SHOWN as 0.30 but stored differently are still two values.
-- `written-differently` can be red where the text was right: any reading counts, so `01/02/2026` in a column signed `DD/MM/YYYY` is red when 2 January is also a date cell there, `1,250` in a `","` column is red against a cell holding 1250, and `15` is red against a stored 15.2 even when a 15 cell exists. Write the stored way; where that is the same string, give the column distinct values or narrow the rows with `range`.
+- `written-differently` can be red where the text was right: `15` is red against a stored 15.2 even when a 15 cell exists. Compare as a number or date (`eq`, `dateOn`) instead.
+- With a signed decimal mark, a text written with the other one is not read: `"12.5"` in a column signed `","` silently matches nothing beside a stored 12.5.
 
 Not built: a count of formula cells (the harness holds the table and can count), a total-row guess, reading CSV, and any Word code. A Word file needs none: join its paragraphs with `"\n"` and use that text as a `cited` source.
 
@@ -732,6 +733,7 @@ Ruling #98 (rubric-prd.md §12), hamr; agreed with bareloop and bareoffice. A `n
 **The test.** A text "could be" a stored cell when the string the check sees for that cell (after §17.2, so signed `dateFormats` and `decimals` are already applied) is NOT the text, and under at least one reading the text is that cell's value as shown. A blank text never counts.
 
 - Number readings: outer spaces; spaces (no-break and narrow no-break too) and apostrophes between digits; a leading or trailing minus or plus; brackets as negative; a currency symbol and an ISO 4217 currency code (upper case, from the runtime's own list), at most one of each, before or after; `%` (the value and the value / 100); either `.` or `,` as the decimal mark with the other as thousands mark (`1,250` is 1250 and 1.25; lakh grouping `12,34,567` too); leading zeros.
+- A signed format settles the reading. When the check signs `decimals` for the column, only that decimal mark is read (under `","` the text `1,250` is 1.25, not 1250; under `"."` only 1250). When it signs `dateFormats` for the column and the text reads as a real day in that format, it means that day only, with no other day order; a text that does not read in the format keeps every reading. A column with no signed format keeps every reading. This holds for signed texts, phrases and text cells alike.
 - Rounding: a text with d decimals is any number that rounds to it at d decimals, halves going either way (`33.33` is 33.333333333333336; `1250` is 1250.4; `15%` is 0.1512).
 - Date readings: day, month and year in numbers, in both day orders and year first, separated by `/` `.` `-` or a space, 1 or 2 digit day and month, 2 or 4 digit year (a 2-digit year is any century); day, month name, year and month name, day, year, with the month names and short forms of every built-in language (`en de fr es it pt nl`). A date cell with a time counts as its day. A time alone has no day.
 
@@ -742,12 +744,13 @@ Ruling #98 (rubric-prd.md §12), hamr; agreed with bareloop and bareoffice. A `n
 | `where` `equals`, formula `equals`, `found` with a text needle, `lookup` `keyValue` | the signed text against each number or date cell of that column | those number or date cells |
 | `duplicates`, table `noDuplicates`, `uniqueCount` as text, `groupTotals` `groupColumn`, `rows` `keyColumn` as text | each text cell of the column against its number and date cells | those text cells |
 | formula `containsPhrase` | see below | every number and date cell of the column |
+| `diff` `newColumnRule` `where` `equals` | the signed text against each number or date cell of that column of the `after` table | those cells |
 
 `containsPhrase` compares in its own folded form (case, NFC, spaces), so a cell that folds to the phrase is the same spelling. It is red when the phrase could be a number or date cell of the column; or the column holds a number cell and the phrase reads as a number but is not plain digits (a currency, thousands marks, leading zeros; the point is a comma in a column signed `decimals` `","`); or the column holds a date cell and the phrase reads as a date that is not in the column's signed format (`YYYY-MM-DD` when none is signed).
 
-It does not matter that another condition would have left the row out. The `where` conditions of `diff` `newColumnRule` are not tested (§17.7).
+It does not matter that another condition would have left the row out. Of a `diff`, only the `where` of `newColumnRule` is tested (§17.7).
 
-**Results.** Found before any claim is read or anything is computed, after `no-result` and `merged-cell`, which win. Grading: red, one gap, `items` as `"row:Column"` in table order, 20 shown with `itemsTotal` past that. `cellsAnswer` and `formulaRows`: `{ ok: false, kind: "written-differently", bad: [{ row, column }] }`, uncapped. The fix is to write the text the stored way.
+**Results.** Found before any claim is read or anything is computed, after `no-result` and `merged-cell`, which win. Grading: red, one gap, `items` as `"row:Column"` (for a `diff`, `"after:row:Column"`) in table order, 20 shown with `itemsTotal` past that. `cellsAnswer` and `formulaRows`: `{ ok: false, kind: "written-differently", bad: [{ row, column }] }`, uncapped. The fix is to write the text the stored way, or, where the text is already that (a plain `15` beside a stored 15.2), to compare as a number or date (`eq`, `dateOn`) instead of as text.
 
 **Cost.** Linear in the cells for signed texts (the number of signed texts is capped); a column compared with itself sorts its numbers once and searches them, so n log n. Texts over 64 characters are not read: every form above is shorter.
 

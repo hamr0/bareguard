@@ -12,6 +12,7 @@ const Tb = (op, extra = {}) => ({ id: "c", rule: "table", table: "t", op, ...ext
 const eq = (column, value) => [{ column, cmp: "equals", value }];
 const sumIf = (value, extra = {}) => C("sumIf", { column: "V", where: eq("K", value), ...extra });
 const dmy = [{ column: "K", format: "DD/MM/YYYY" }];
+const comma = [{ column: "K", decimal: "," }];
 const KIND = "written-differently";
 /** K = the cells under test, V = 5 on every row. */
 const K = (...cells) => office(["K", "V"], cells.map((c) => [c, N(5)]));
@@ -33,7 +34,7 @@ test("the two reproduced wrong greens are red, before any claim is read", async 
   const r = await grade(C("sumIf", { column: "V", where: eq("When", "04/03/2026") }), t, { value: 0 });
   assert.equal(r.verdict, "red");
   assert.deepEqual(r.gaps.map((g) => [g.kind, g.items]), [[KIND, ["2:When"]]]);
-  assert.match(renderGaps(r.gaps), /written differently from a stored number or date \(write it the stored way\): 2:When/);
+  assert.match(renderGaps(r.gaps), /written differently from a stored number or date \(write it the stored way, or compare with eq or dateOn\): 2:When/);
   assert.equal((await grade(C("sumIf", { column: "V", where: eq("When", "04/03/2026") }), t, "junk")).gaps[0].kind, KIND);
   assert.deepEqual(flagged(Tb("noDuplicates", { column: "K" }), K(N(2), S("2.00"))), [3]);
 });
@@ -193,4 +194,53 @@ test("a column compared with itself is searched, not compared pair by pair", () 
     Math.abs = abs;
   }
   assert.ok(calls < 20 * n, `${calls} calls for ${n} texts beside ${n} numbers (pair by pair would be ${n * n})`);
+});
+
+// "," or "." signed for K: a number condition beside the text one lets the check sign it
+const signedMark = (text, decimals) => sumIf(text, { where: [...eq("K", text), { column: "K", cmp: "gt", value: -1e9 }], decimals });
+
+test("a signed decimal mark is the only one read", () => {
+  const dot = [{ column: "K", decimal: "." }];
+  assert.equal(flagged(signedMark("1,250", comma), K(N(1250))), null);
+  assert.deepEqual(flagged(signedMark("1,250", comma), K(N(1.25))), [2]); // the evaluator sees "1,25"
+  assert.deepEqual(flagged(signedMark("1,250", dot), K(N(1250))), [2]);
+  assert.equal(flagged(signedMark("1,250", dot), K(N(1.25))), null);
+  // no signed mark: both readings
+  assert.deepEqual(flagged(sumIf("1,250"), K(N(1.25))), [2]);
+  assert.deepEqual(flagged(sumIf("1,250"), K(N(1250))), [2]);
+  // rounding stays
+  assert.deepEqual(flagged(signedMark("33,33", comma), K(N("33.333333333333336"))), [2]);
+});
+
+test("a signed date format settles the day, for literals, phrases and text cells", () => {
+  const dated = (extra) => ({ where: [...extra, { column: "K", cmp: "after", value: "2000-01-01" }], dateFormats: dmy });
+  const both = K(D("2026-01-02"), D("2026-02-01"));
+  // 1 February as signed: the cell the evaluator sees as that string, and 2 January is not it
+  assert.equal(ask(C("sumIf", { column: "V", ...dated(eq("K", "01/02/2026")) }), both).answer.value, 5);
+  assert.deepEqual(flagged(sumIf("01/02/2026"), both), [2, 3]);
+  // not a day in the signed format: every reading
+  assert.deepEqual(flagged(C("sumIf", { column: "V", ...dated(eq("K", "1/2/2026")) }), both), [2, 3]);
+  assert.deepEqual(flagged(C("sumIf", { column: "V", ...dated(eq("K", "01/02/2026")) }), K(D("2026-02-01T10:00:00"))), [2]);
+  const phrase = (p) => C("formula", { where: { op: "or", args: [{ op: "containsPhrase", col: "K", phrase: p }, { op: "gt", left: { col: "K" }, right: { date: "2000-01-01" } }] }, dateFormats: dmy });
+  assert.equal(flagged(phrase("01/02/2026"), both), null);
+  // text cells of a column compared with itself
+  const group = C("groupTotals", { column: "V", groupColumn: "K", where: [{ column: "K", cmp: "notEmpty" }, { column: "K", cmp: "after", value: "2000-01-01" }], dateFormats: dmy });
+  const texts = K(D("2026-01-02"), S("01/02/2026"));
+  assert.equal(flagged(group, texts), null);
+  assert.deepEqual(flagged(C("groupTotals", { column: "V", groupColumn: "K" }), texts), [3]);
+});
+
+test("a diff: newColumnRule's where is covered on the after table, nothing else of a diff is", async () => {
+  const before = office(["Id", "K", "A"], [[S("x"), N(1250), N(1)]]);
+  const table = (...rows) => office(["Id", "K", "A", "R"], rows);
+  const after = table([S("x"), N(1250), N(1), N(2)], [S("y"), S("n"), N(1), N(2)]);
+  const run = async (check, a = after) => {
+    const rubric = createRubric({ schema: 1, goal: "g", inputs: [{ name: "t", sha256: tableSha(before) }], checkpoints: { cp: { gating: true, checks: [check] } } });
+    return (await checkStep(rubric, "cp", { done: "x" }, { tables: { t: before, u: a } })).gaps.filter((g) => g.kind === KIND);
+  };
+  const Df = (op, extra) => ({ id: "c", rule: "diff", before: "t", after: "u", keyColumn: "Id", op, ...extra });
+  const rule = (text) => Df("newColumnRule", { fn: "add", a: "A", b: { const: 1 }, result: "R", where: eq("K", text) });
+  assert.deepEqual((await run(rule("1,250"))).map((g) => g.items), [["after:2:K"]]);
+  assert.deepEqual(await run(rule("1250")), []);
+  assert.deepEqual(await run(Df("untouchedIdentical", { exceptKeys: ["1,250"] })), []);
 });
