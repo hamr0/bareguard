@@ -221,11 +221,14 @@ test("exact sums: a cell over 400 digits enters as the double it reads as", asyn
   assert.deepEqual((await green(C("sum", { column: "V" }), t)).answer, { value: 3 });
 });
 
-test("median: the mean of the middle two is exact, on the exact middle cells", async () => {
-  // all four read as the same double 1e16 or next to it; the middle two exactly are 10000000000000001 and 10000000000000001
-  const t = mk(["V"], [["10000000000000001"], ["10000000000000000"], ["10000000000000001"], ["10000000000000000"], ["10000000000000001"], ["10000000000000001"]]);
-  assert.deepEqual((await green(C("median", { column: "V" }), t)).answer, { value: 10000000000000001 });
-  assert.deepEqual((await green(C("median", { column: "V" }), mk(["V"], [["0.1"], ["0.2"]]))).answer, { value: 0.15 });
+test("median: the middle two enter as the doubles they read as; their mean is exact", async () => {
+  const median = async (cells) => (await green(C("median", { column: "V" }), mk(["V"], cells.map((c) => [c])))).answer.value;
+  assert.equal(await median(["0.2", "0.1"]), 0.15);
+  const big = `1${"0".repeat(308)}`;
+  assert.equal(await median([big, big]), 1e308);
+  // 10000000000000001 reads as the double 1e16, as it does for min, max and topN
+  assert.equal(await median(["10000000000000001", "-10000000000000000"]), 0);
+  assert.equal(await median(["-3", "9", "1"]), 1);
 });
 
 test("hostile input never throws; a __proto__ group is an ordinary group", async () => {

@@ -1223,37 +1223,19 @@ function runFormula(t, plan) {
 //   returns `{ answer, blank, ... }` or, when there is no answer, `{ fail: { kind, ... } }`. Unreadable cells are in `ctx`.
 // `early(claim)` is the part of the claim check that runs before the math.
 
-/** The exact form of a number cell the float reader read as `v`; a cell too long for the exact reader enters as the double it reads as. */
-function sumCell(s, dec, v) {
-  return exactDecimal(s, dec) ?? parseGrammarSigned(plainDecimal(v));
-}
-function parseGrammarSigned(s) {
+/** The exact decimal of a finite double (its shortest form). @param {number} v */
+function decimalOfDouble(v) {
+  const s = plainDecimal(v);
   const neg = s.charCodeAt(0) === 45;
   return { .../** @type {{int: string, frac: string}} */ (parseGrammar(s, neg ? 1 : 0, s.length)), neg };
 }
+/** The exact form of a number cell the float reader read as `v`; a cell too long for the exact reader enters as the double it reads as. */
+const sumCell = (s, dec, v) => exactDecimal(s, dec) ?? decimalOfDouble(v);
 /** The exact sum {n, k} of `numbers()` entries. */
 function exactSum(entries, dec) {
   const by = [];
   for (const x of entries) addDecimal(by, sumCell(x.s, dec, x.v));
   return joinDecimals(by);
-}
-/** The mean of the middle two of an even number of entries, exact: where several cells read as the same double, their exact order decides. */
-function middleMean(entries, sorted, dec) {
-  const at = (p) => {
-    const x = sorted[p];
-    const texts = new Map(); // text -> how many of the cells that read as x hold it (each distinct text is read once)
-    for (const e of entries) if (e.v === x) texts.set(e.s, (texts.get(e.s) ?? 0) + 1);
-    const read = [...texts].map(([s, count]) => ({ ...joinDecimals(addDecimal([], sumCell(s, dec, x))), count }));
-    const k = read.reduce((m, y) => Math.max(m, y.k), 0);
-    const values = read.map((y) => ({ n: y.n * 10n ** BigInt(k - y.k), count: y.count })).sort((a, b) => (a.n < b.n ? -1 : a.n > b.n ? 1 : 0));
-    let left = p - sorted.indexOf(x);
-    const hit = /** @type {{n: bigint}} */ (values.find((y) => (left -= y.count) < 0));
-    return { n: hit.n, k };
-  };
-  const lo = at(sorted.length / 2 - 1);
-  const hi = at(sorted.length / 2);
-  const k = Math.max(lo.k, hi.k);
-  return ratioNumber(lo.n * 10n ** BigInt(k - lo.k) + hi.n * 10n ** BigInt(k - hi.k), 2n * 10n ** BigInt(k));
 }
 const blankRows = (rows, i) => rows.filter((r) => isBlank(r.cells[i])).map((r) => r.rowNumber);
 
@@ -1309,7 +1291,12 @@ function cellsOp(plan, t, ctx) {
         else if (op === "max") a = vs.reduce((x, y) => (y > x ? y : x));
         else {
           const s = Float64Array.from(vs).sort();
-          a = s.length % 2 ? s[(s.length - 1) / 2] : middleMean(entries, s, dec);
+          const mid = s.length >> 1;
+          if (s.length % 2) a = s[mid];
+          else { // the middle two enter as the doubles they read as (as min, max and topN do); their mean is exact, so it cannot overflow
+            const two = joinDecimals(addDecimal(addDecimal([], decimalOfDouble(s[mid - 1])), decimalOfDouble(s[mid])));
+            a = ratioNumber(two.n, 2n * 10n ** BigInt(two.k));
+          }
         }
         return {
           grade(claim) {
