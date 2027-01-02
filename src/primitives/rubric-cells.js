@@ -1,7 +1,8 @@
 // rubric `cells` / `table` / `diff` rules (docs/product/cells-prd.md, ruling #67).
 //
 // The caller parses its file and hands TYPED ROWS: `{ header: string[], rows: [{ rowNumber, cells: string[] }] }`
-// (every cell a string, rowNumber 2-based and strictly increasing). The signer picks the op, the columns and the
+// (every cell a string, rowNumber 2-based and strictly increasing), or bareoffice's table() shape, `{ headerRow, header, rows }` with
+// `{ text, kind }` cells (RULED #97): `textTable` turns that one into strings, and the evaluators only ever see strings. The signer picks the op, the columns and the
 // conditions; the step supplies VALUES only (the claim). bareguard recomputes and compares. No model, no clock, no user
 // regex, no formula language (Laws 5, 11) except the signed closed tree of ops `formula` / `formulaAll` (RULED #93, rubric-formula.js). Law 1: a bad or hostile CLAIM is red. Law 10: a broken check or table, or an
 // unexpected exception, is `stopped`, never green.
@@ -14,7 +15,7 @@ import { EN_MONTHS_3, MONTH_LANGS, RE_ISO, isRealDay } from "./rubric-months.js"
 import { isNonArrayObject } from "./plain-object.js";
 import { parseGrammar, decToString, plainDecimal, addDecimal, joinDecimals, decimalNumber, ratioNumber } from "./rubric-decimal.js";
 import { foldCarry } from "./rubric-carry.js";
-import { checkFormula, evalFormula, ratOfDec, ratOfInt, addDecimalRat, averageRat, compareRat, ratToNumber, BLANK, BAD, PERCENT_AS } from "./rubric-formula.js";
+import { checkFormula, walkFormula, evalFormula, ratOfDec, ratOfInt, addDecimalRat, averageRat, compareRat, ratToNumber, BLANK, BAD, PERCENT_AS } from "./rubric-formula.js";
 
 // --- constants ---------------------------------------------------------------
 
@@ -48,6 +49,13 @@ const FLOAT_SLACK = 1e-9; // relative slack for float noise only
 export const DATE_FORMATS = Object.freeze(["YYYY-MM-DD", "DD/MM/YYYY", "MM/DD/YYYY", "D MMM YYYY"]);
 export const DECIMAL_STYLES = Object.freeze([".", ","]); // the closed list a `decimals` entry may name (RULED #89)
 const MONTHS = EN_MONTHS_3; // the shared module owns the table; this reader stays English 3-letter only
+
+// RULED #97: the kinds of a cell object. A cell of a NO_ANSWER kind holds nothing to read: `gap` is what a check that reads it says,
+// `list` is where `tableText` names it. Gaps come in this order.
+const NO_ANSWER = Object.freeze({ none: { gap: "no-result", list: "noResult" }, merged: { gap: "merged-cell", list: "merged" } });
+const CELL_KINDS = Object.freeze(["text", "number", "date", "bool", "error", "empty", ...Object.keys(NO_ANSWER)]);
+/** What the evaluators see in a no-answer cell they do not read: only `noEmptyRows` can, and such a row is not empty. */
+const NOT_BLANK = "#NO-ANSWER";
 
 // --- readers (SemVer surface: changing them changes verdicts) ------------------
 
@@ -727,56 +735,266 @@ export function signedProblem(rule, c) {
 // --- tables ------------------------------------------------------------------
 
 /**
+ * One cell of the office form, read once: its text, and its kind when the kind has to be remembered (number, date and the
+ * NO_ANSWER kinds; text, bool, error and empty are plain strings from here on). Null = not a valid cell.
+ * @param {any} x @returns {{text: string, kind: string|undefined}|null}
+ */
+function typedCell(x) {
+  if (!isNonArrayObject(x)) return null;
+  const text = x.text;
+  const kind = x.kind;
+  if (typeof text !== "string" || !CELL_KINDS.includes(kind)) return null;
+  const held = Object.hasOwn(NO_ANSWER, kind);
+  if ((held || kind === "empty") && text !== "") return null;
+  if (kind === "number" && (text.trim() === "" || !Number.isFinite(Number(text)))) return null;
+  return { text, kind: held || kind === "number" || kind === "date" ? kind : undefined };
+}
+
+/**
  * Copy a caller table ONCE into a plain frozen-shape snapshot (a hostile getter, Proxy or later mutation cannot change what
  * the check reads). Structural trouble = Stop table-invalid; over the size caps = Big (red).
- * @returns {{header: string[], rows: {rowNumber:number, cells:string[]}[], byRow: Map<number, any>}}
+ * RULED #97: a cell is a string or `{ text, kind }`; `headerRow`, when given, puts the blank rows back and allows any header names.
+ * Only a table holding a remembered kind carries more: `row.kinds` (sparse), `chars`, and `held` for a NO_ANSWER cell.
+ * @returns {{header: string[], rows: {rowNumber:number, cells:string[], kinds?: string[]}[], byRow: Map<number, any>, chars?: number, held?: true}}
  */
 export function snapshotTable(raw, name) {
   try {
     if (!isNonArrayObject(raw)) throw new Stop("table-invalid", `table ${clip(name)} is missing or not an object`);
     const header = raw.header;
     const rows = raw.rows;
+    const headerRow = raw.headerRow;
     if (!Array.isArray(header) || !Array.isArray(rows)) throw new Stop("table-invalid", `table ${clip(name)} needs header and rows arrays`);
+    if (headerRow !== undefined && (!isInt(headerRow) || headerRow < 1)) throw new Stop("table-invalid", `table ${clip(name)}: headerRow must be an integer >= 1`);
     const hl = header.length;
     const rl = rows.length;
     if (hl === 0) throw new Stop("table-invalid", `table ${clip(name)} has no header`);
     if (hl > TABLE_MAX_CELLS || hl * rl > TABLE_MAX_CELLS) throw new Big(hl * rl, TABLE_MAX_CELLS, "cells");
     let chars = 0;
+    let remembered = false;
+    let held = false;
     const h = new Array(hl);
     for (let i = 0; i < hl; i++) {
-      const s = header[i];
-      if (typeof s !== "string") throw new Stop("table-invalid", `table ${clip(name)}: header ${i} is not a string`);
+      let s = header[i];
+      if (typeof s !== "string") {
+        const c = typedCell(s);
+        if (c === null) throw new Stop("table-invalid", `table ${clip(name)}: header ${i} is not a string`);
+        s = c.text; // a header is a name: its kind changes nothing, and a merged or no-result header is an empty name
+      }
       chars += s.length;
       h[i] = s;
     }
-    if (new Set(h).size !== hl) throw new Stop("table-invalid", `table ${clip(name)} has a duplicate header`);
-    const out = new Array(rl);
+    if (headerRow === undefined && new Set(h).size !== hl) throw new Stop("table-invalid", `table ${clip(name)} has a duplicate header`);
+    let out = new Array(rl);
     const byRow = new Map();
-    let last = 1;
+    let last = headerRow ?? 1;
     for (let r = 0; r < rl; r++) {
       const row = rows[r];
       if (!isNonArrayObject(row)) throw new Stop("table-invalid", `table ${clip(name)}: row ${r} is not an object`);
       const rn = row.rowNumber;
       const cs = row.cells;
-      if (!isInt(rn) || rn < 2 || rn <= last) throw new Stop("table-invalid", `table ${clip(name)}: row ${r} rowNumber must be an integer >= 2, strictly increasing`);
+      if (!isInt(rn) || rn < 2 || rn <= last) throw new Stop("table-invalid", `table ${clip(name)}: row ${r} rowNumber must be an integer >= 2, strictly increasing${headerRow === undefined ? "" : ", after headerRow"}`);
       if (!Array.isArray(cs) || cs.length !== hl) throw new Stop("table-invalid", `table ${clip(name)}: row ${rn} is ragged (needs ${hl} cells)`);
       const cells = new Array(hl);
+      let kinds;
       for (let i = 0; i < hl; i++) {
-        const s = cs[i];
-        if (typeof s !== "string") throw new Stop("table-invalid", `table ${clip(name)}: row ${rn} cell ${i} is not a string`);
+        let s = cs[i];
+        if (typeof s !== "string") {
+          const c = typedCell(s);
+          if (c === null) throw new Stop("table-invalid", `table ${clip(name)}: row ${rn} cell ${i} is not a string`);
+          s = c.text;
+          if (c.kind !== undefined) {
+            (kinds ??= new Array(hl))[i] = c.kind;
+            remembered = true;
+            held ||= Object.hasOwn(NO_ANSWER, c.kind);
+          }
+        }
         chars += s.length;
         cells[i] = s;
       }
       if (chars > TABLE_MAX_CHARS) throw new Big(chars, TABLE_MAX_CHARS, "chars");
       last = rn;
-      const e = { rowNumber: rn, cells };
+      const e = kinds === undefined ? { rowNumber: rn, cells } : { rowNumber: rn, cells, kinds };
       out[r] = e;
       byRow.set(rn, e);
     }
-    return { header: h, rows: out, byRow };
+    if (headerRow !== undefined && rl > 0 && last - headerRow > rl) {
+      // put the blank rows back (so a sheet and its CSV count alike); the size is checked before anything is built
+      const total = last - headerRow;
+      if (total * hl > TABLE_MAX_CELLS) throw new Big(total * hl, TABLE_MAX_CELLS, "cells");
+      const blank = new Array(hl).fill(""); // shared: nothing writes to a snapshot's cells
+      const all = new Array(total);
+      for (let j = 0; j < total; j++) {
+        const rn = headerRow + 1 + j;
+        let e = byRow.get(rn);
+        if (e === undefined) byRow.set(rn, (e = { rowNumber: rn, cells: blank }));
+        all[j] = e;
+      }
+      out = all;
+    }
+    return { header: h, rows: out, byRow, ...(remembered ? { chars } : {}), ...(held ? { held: /** @type {true} */ (true) } : {}) };
   } catch (e) {
     if (e instanceof Stop || e instanceof Big) throw e;
     throw new Stop("table-invalid", `table ${clip(name)} is unreadable`);
+  }
+}
+
+const PLAIN_NUMBER = /^-?\d+(\.\d+)?$/;
+/** A number cell's text in a column's style. Any other way of writing it (1e-7, 1e+21, " 5 ") means the number `Number` reads. */
+function numberText(s, comma) {
+  const t = PLAIN_NUMBER.test(s) ? s : plainDecimal(Number(s));
+  return comma ? t.replace(".", ",") : t;
+}
+/** A date cell's text in a column's signed format: only a plain real YYYY-MM-DD day is rewritten (a time stays, and is unreadable). */
+function dateText(s, format) {
+  const m = RE_ISO.exec(s);
+  if (m === null || format === undefined || realDay(+m[1], +m[2], +m[3]) === null) return s;
+  const [, y, mo, d] = m;
+  if (format === "DD/MM/YYYY") return `${d}/${mo}/${y}`;
+  if (format === "MM/DD/YYYY") return `${mo}/${d}/${y}`;
+  if (format === "D MMM YYYY") return `${+d} ${MONTHS[+mo - 1][0].toUpperCase()}${MONTHS[+mo - 1].slice(1)} ${y}`;
+  return s;
+}
+
+/**
+ * RULED #97, the ONE step from a snapshot to the strings a check reads, for its signed `dateFormats` and `decimals`: checks, grading,
+ * `cellsAnswer`, `formulaRows` and `tableText` all call this. A table with nothing to rewrite (every plain string table) comes back
+ * as the same object. `held` is what a NO_ANSWER cell becomes.
+ * @param {any} t a snapshot @param {any[]|undefined} dateFormats @param {any[]|undefined} decimals @param {string} held
+ */
+function textTable(t, dateFormats, decimals, held) {
+  if (t.chars === undefined) return t;
+  const formats = new Map((dateFormats ?? []).map((e) => [e.column, e.format]));
+  const commas = new Set((decimals ?? []).filter((e) => e.decimal === ",").map((e) => e.column));
+  const format = t.header.map((h) => formats.get(h));
+  const comma = t.header.map((h) => commas.has(h));
+  let chars = t.chars;
+  const byRow = new Map();
+  const rows = t.rows.map((r) => {
+    let e = r;
+    if (r.kinds !== undefined) {
+      const cells = r.cells.slice();
+      r.kinds.forEach((kind, i) => {
+        if (kind !== "number" && kind !== "date") cells[i] = held;
+        else {
+          cells[i] = kind === "number" ? numberText(r.cells[i], comma[i]) : dateText(r.cells[i], format[i]);
+          chars += cells[i].length - r.cells[i].length;
+        }
+      });
+      // the character cap holds for the text too: a number written out can be far longer than it was
+      if (chars > TABLE_MAX_CHARS) throw new Big(chars, TABLE_MAX_CHARS, "chars");
+      e = { rowNumber: r.rowNumber, cells };
+    }
+    byRow.set(e.rowNumber, e);
+    return e;
+  });
+  return { header: t.header, rows, byRow };
+}
+
+/** The column-bearing fields of a signed check, in COLUMN_FIELDS order: [{ field: "where[1].column", column, row? }]. `c` is a snapshot. */
+export function columnRefs(c) {
+  /** @type {{field: string, column: string, row?: number}[]} */
+  const out = [];
+  for (const [k, at] of Object.entries(COLUMN_FIELDS)) {
+    const v = c[k];
+    if (v === undefined) continue;
+    if (at === "self") {
+      if (typeof v === "string") out.push({ field: k, column: v }); // `b` may be { const }: not a column
+    } else if (at === "self.column") {
+      if (isNonArrayObject(v) && typeof v.column === "string") out.push({ field: `${k}.column`, column: v.column, ...(isInt(v.row) ? { row: v.row } : {}) });
+    } else if (k === "where" && isNonArrayObject(v)) { // a formula tree (RULED #93)
+      walkFormula(v, (node, path) => {
+        for (const f of ["col", "column"]) if (node !== null && typeof node[f] === "string") out.push({ field: `${path}.${f}`, column: node[f] });
+      });
+    } else if (at === "each.column" && Array.isArray(v)) {
+      v.forEach((e, i) => {
+        if (isNonArrayObject(e) && typeof e.column === "string") out.push({ field: `${k}[${i}].column`, column: e.column });
+      });
+    }
+    // `columns` ("each", diff onlyColumnsChanged) names no header the engine reads: it is not checked
+  }
+  return out;
+}
+
+/**
+ * RULED #97: the NO_ANSWER cells a check reads, per kind in NO_ANSWER order and in table order, or null when there are none. A check
+ * reads its columns' cells in the rows in range; a `from` / `to` / `cell` address only its own cell; a diff every column of both
+ * tables (its row ops only the key column). Found before any claim is read or anything is computed.
+ * @param {string} rule @param {any} c a validated check @param {any[]} tables the snapshots it reads
+ * @returns {{kind: string, bad: {row: number, column: string}[]}[]|null}
+ */
+function heldCells(rule, c, tables) {
+  if (!tables.some((t) => t.held)) return null;
+  const found = new Map(Object.keys(NO_ANSWER).map((k) => [k, /** @type {{row: number, column: string}[]} */ ([])]));
+  const scan = (t, rows, cols) => {
+    for (const r of rows) {
+      if (r.kinds === undefined) continue;
+      for (const i of cols) found.get(r.kinds[i])?.push({ row: r.rowNumber, column: t.header[i] });
+    }
+  };
+  const inOrder = (cols) => [...new Set(cols)].sort((a, b) => a - b);
+  if (rule === "diff") {
+    const keyOnly = c.op === "rowsAdded" || c.op === "rowsDeleted";
+    for (const t of tables) scan(t, t.rows, keyOnly ? [colIdx(t, c.keyColumn)] : t.header.map((_, i) => i));
+  } else {
+    const [t] = tables;
+    const refs = columnRefs(c);
+    const cells = refs.filter((r) => r.row !== undefined);
+    if (cells.length === 0) scan(t, scoped(t, c), inOrder(refs.map((r) => colIdx(t, r.column))));
+    else {
+      const at = new Map(); // row -> column indexes
+      for (const r of cells) (at.get(r.row) ?? at.set(r.row, []).get(r.row)).push(colIdx(t, r.column));
+      if ([...at.keys()].some((row) => !t.byRow.has(row))) return null; // the evaluator stops: the row is not in the table
+      for (const row of [...at.keys()].sort((a, b) => a - b)) scan(t, [t.byRow.get(row)], inOrder(at.get(row)));
+    }
+  }
+  const out = [...found].filter(([, bad]) => bad.length).map(([k, bad]) => ({ kind: NO_ANSWER[k].gap, bad }));
+  return out.length ? out : null;
+}
+
+/**
+ * The tables a validated check reads, as the evaluators see them (name -> table of strings), or the cells that give it no answer.
+ * @param {string} rule @param {any} c @param {(name: string) => any} table returns a snapshot or throws Stop/Big
+ */
+function readTables(rule, c, table) {
+  const names = rule === "diff" ? [c.before, c.after] : [c.table];
+  const tables = names.map((n) => table(n));
+  // a diff matches columns by name: a repeated name (allowed with headerRow) has no partner
+  if (rule === "diff") tables.forEach((t, i) => { if (new Set(t.header).size !== t.header.length) throw new Stop("table-invalid", `table ${clip(names[i])} has a duplicate header`); });
+  const held = heldCells(rule, c, tables);
+  if (held !== null) return { held };
+  return { held: null, tables: new Map(tables.map((t, i) => [names[i], textTable(t, c.dateFormats, c.decimals, NOT_BLANK)])) };
+}
+
+/**
+ * The body of `tableText` (rubric.js, RULED #97): `o` = { dateFormats?, decimals? }, already copied. Never throws.
+ * @param {any} table @param {any} o
+ * @returns {any}
+ */
+export function tableTextOf(table, o) {
+  try {
+    const badFormats = { ok: false, kind: "check-invalid" };
+    if (o.dateFormats !== undefined) checkDateFormats(o.dateFormats, "dateFormats");
+    if (o.decimals !== undefined) checkDecimals(o.decimals, "decimals");
+    const dated = new Set((o.dateFormats ?? []).map((e) => e.column));
+    if ((o.decimals ?? []).some((e) => dated.has(e.column))) return badFormats; // a column is read one way
+    try {
+      const t = snapshotTable(table, "table");
+      for (const e of [...(o.dateFormats ?? []), ...(o.decimals ?? [])]) {
+        try {
+          colIdx(t, e.column);
+        } catch {
+          return badFormats;
+        }
+      }
+      const text = textTable(t, o.dateFormats, o.decimals, "");
+      const lists = Object.fromEntries(Object.values(NO_ANSWER).map((k) => [k.list, /** @type {any[]} */ ([])]));
+      for (const r of t.rows) r.kinds?.forEach((kind, i) => { if (Object.hasOwn(NO_ANSWER, kind)) lists[NO_ANSWER[kind].list].push({ row: r.rowNumber, column: t.header[i], index: i }); });
+      return { ok: true, header: t.header.slice(), rows: text.rows.map((r) => ({ rowNumber: r.rowNumber, cells: r.cells.slice() })), ...lists };
+    } catch (e) {
+      return e instanceof Big ? { ok: false, kind: e.kind, measured: e.measured, limit: e.limit } : { ok: false, kind: "table-invalid" };
+    }
+  } catch {
+    return { ok: false, kind: "check-invalid" };
   }
 }
 
@@ -787,6 +1005,7 @@ function clip(s, n = CLIP) {
 function colIdx(t, name) {
   const i = t.header.indexOf(name);
   if (i < 0) throw new Stop("check-invalid", `column ${JSON.stringify(clip(name))} is not in the table`);
+  if (t.header.indexOf(name, i + 1) >= 0) throw new Stop("check-invalid", `column ${JSON.stringify(clip(name))} is in the table more than once`);
   return i;
 }
 const own = (o, k) => (o !== null && typeof o === "object" && Object.hasOwn(o, k) ? o[k] : undefined);
@@ -2047,9 +2266,11 @@ function runDiff(plan, env, ctx) {
 
 // --- entry ---------------------------------------------------------------------------------------
 
-/** sha256 (hex) over the canonical form of a table snapshot: the header, then each row's rowNumber and cells (JSON, so it is injective). */
+/** sha256 (hex) over the canonical form of a table snapshot: the header, then each row's rowNumber and cells (JSON, so it is injective). Blank rows put back are rows like any other. */
 export function canonTableSha(t) {
-  const canon = JSON.stringify([t.header, t.rows.map((r) => [r.rowNumber, r.cells])]);
+  // RULED #97: a number, date or no-answer cell goes in as a [kind, text] pair, which no string can spell; the rest are strings
+  const cells = (r) => (r.kinds === undefined ? r.cells : r.cells.map((s, i) => (r.kinds[i] === undefined ? s : [r.kinds[i], s])));
+  const canon = JSON.stringify([t.header, t.rows.map((r) => [r.rowNumber, cells(r)])]);
   return createHash("sha256").update(canon, "utf8").digest("hex");
 }
 /** The sha256 of a typed table, or null when it is not a valid typed table (malformed, hostile, or over the size caps). Never throws. */
@@ -2089,6 +2310,9 @@ export function cellsAnswerOf(c, tables, inputs) {
       return e instanceof Big ? over(e) : { ok: false, kind: "table-invalid" };
     }
     if (shaMismatch(t, c.table, inputs)) return { ok: false, kind: "sha-mismatch" };
+    const read = readTables("cells", c, () => t);
+    if (read.held !== null) return { ok: false, ...read.held[0] };
+    t = read.tables.get(c.table);
     const ctx = mkCtx();
     ctx.keep = Infinity; // every unreadable cell is listed (a table holds at most TABLE_MAX_CELLS)
     const { fail, ...found } = cellsOp(c, t, ctx).compute().answer();
@@ -2106,7 +2330,7 @@ export function cellsAnswerOf(c, tables, inputs) {
  * The body of `formulaRows` (rubric.js), which hands in `c` already copied by createRubric's own `snapshot`: the ONE gate on a check's
  * shape and depth, so the two cannot accept different trees. Never throws.
  * @param {any} c @param {any} tables @param {any} [inputs]
- * @returns {{ ok: true, rows: number[], unknown: number[], bad: ({row: number, column: string, kind: "unreadable"}|{row: number, kind: "divide-by-zero"})[], skipped?: {row: number, column: string, kind: "unreadable"}[], value?: number } | { ok: false, kind: "table-invalid"|"sha-mismatch"|"check-invalid"|"formula-too-large" }}
+ * @returns {{ ok: true, rows: number[], unknown: number[], bad: ({row: number, column: string, kind: "unreadable"}|{row: number, kind: "divide-by-zero"})[], skipped?: {row: number, column: string, kind: "unreadable"}[], value?: number } | { ok: false, kind: string, bad?: {row: number, column: string}[] }}
  */
 export function formulaRowsOf(c, tables, inputs) {
   try {
@@ -2119,6 +2343,9 @@ export function formulaRowsOf(c, tables, inputs) {
       return { ok: false, kind: "table-invalid" };
     }
     if (shaMismatch(t, c.table, inputs)) return { ok: false, kind: "sha-mismatch" };
+    const read = readTables(rule, c, () => t);
+    if (read.held !== null) return { ok: false, ...read.held[0] };
+    t = read.tables.get(c.table);
     const { rows, unknown, agg, badCells, divRows, skipped } = runFormula(t, c);
     const bad = [
       ...badCells.map(unreadableItem),
@@ -2127,7 +2354,8 @@ export function formulaRowsOf(c, tables, inputs) {
     const value = agg === null || agg.value === null || bad.length ? NaN : ratToNumber(agg.value);
     return { ok: true, rows, unknown, bad, ...(skipped ? { skipped } : {}), ...(Number.isFinite(value) ? { value } : {}) };
   } catch (e) {
-    return { ok: false, kind: e instanceof Big ? "formula-too-large" : "check-invalid" };
+    if (e instanceof Big) return { ok: false, kind: e.kind === "formula-too-large" ? e.kind : "table-invalid" };
+    return { ok: false, kind: "check-invalid" };
   }
 }
 
@@ -2186,9 +2414,14 @@ export function evaluate(rule, check, env) {
       if (e instanceof Invalid) throw new Stop("check-invalid", `${e.path || "check"} ${e.message}`);
       throw e;
     }
-    if (rule === "cells") runCells(check, env, ctx);
-    else if (rule === "table") runTable(check, env, ctx);
-    else runDiff(check, env, ctx);
+    const read = readTables(rule, check, env.table);
+    if (read.held !== null) for (const h of read.held) gap(ctx, h.kind, h.bad.map((x) => `${x.row}:${x.column}`));
+    else {
+      const strings = { table: (name) => read.tables.get(name), claim: env.claim };
+      if (rule === "cells") runCells(check, strings, ctx);
+      else if (rule === "table") runTable(check, strings, ctx);
+      else runDiff(check, strings, ctx);
+    }
   } catch (e) {
     if (e instanceof Bad) gap(ctx, e.kind, [clip(String(e.detail))]);
     else if (e instanceof Big) gap(ctx, e.kind, [e.what], { measured: e.measured, limit: e.limit });
@@ -2206,7 +2439,7 @@ export function evaluate(rule, check, env) {
 }
 
 /** Gap kinds that say the TABLE (not the claim) is the problem; they sort first. */
-const DATA_KINDS = new Set(["unreadable-cell", "empty-operand", "result-empty", "div-zero", "no-values", "no-rows-checked", "no-band", "lookup-unreadable", "lookup-not-unique", "value-overflow", "key-not-unique", "fewer-than-n", "table-too-large", "formula-too-large"]);
+const DATA_KINDS = new Set([...Object.values(NO_ANSWER).map((k) => k.gap), "unreadable-cell", "empty-operand", "result-empty", "div-zero", "no-values", "no-rows-checked", "no-band", "lookup-unreadable", "lookup-not-unique", "value-overflow", "key-not-unique", "fewer-than-n", "table-too-large", "formula-too-large"]);
 
 /** Gap kinds minted by this module (the renderer's list; each has its own name, Law 12). */
 export const CELLS_GAP_KINDS = Object.freeze({
@@ -2229,6 +2462,8 @@ export const CELLS_GAP_KINDS = Object.freeze({
   "lookup-unreadable": "lookup cell is unreadable",
   "no-values": "no values to compute over",
   "value-overflow": "computed value is too large to be a number",
+  "no-result": "cells with a formula and no stored result",
+  "merged-cell": "cells covered by a merged area",
   "unreadable-cell": "unreadable cells",
   "empty-operand": "blank operands",
   "result-empty": "blank result cells",

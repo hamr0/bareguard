@@ -4,9 +4,9 @@
 // (`runTableChecks` lives in rubric.js beside `checkStep`, with which it shares one evaluation path; `groundedLiterals` in rubric-grounded.js.)
 
 import { rubricVocabulary, createRubric, snapshotSpec, checkRefusal, clip } from "./rubric.js";
-import { snapshotTable, canonTableSha, CELLS_RULES, COLUMN_FIELDS, SIGNED_LIMITS, claimSchemaOf } from "./rubric-cells.js";
+import { snapshotTable, canonTableSha, CELLS_RULES, columnRefs, SIGNED_LIMITS, claimSchemaOf } from "./rubric-cells.js";
 import { isNonArrayObject } from "./plain-object.js";
-import { walkFormula, AGG_FNS, COMPARE_OPS, MATH_OPS, PERCENT_AS, MAX_ARGS, PHRASE_MAX } from "./rubric-formula.js";
+import { AGG_FNS, COMPARE_OPS, MATH_OPS, PERCENT_AS, MAX_ARGS, PHRASE_MAX } from "./rubric-formula.js";
 
 const CLIP = 120;
 
@@ -30,35 +30,11 @@ function tableState(tables, name) {
   }
 }
 
-/** The column-bearing fields of a signed check, in COLUMN_FIELDS order: [{ field: "where[1].column", column }]. `c` is a snapshot. */
-function columnRefs(c) {
-  const out = [];
-  for (const [k, at] of Object.entries(COLUMN_FIELDS)) {
-    const v = c[k];
-    if (v === undefined) continue;
-    if (at === "self") {
-      if (typeof v === "string") out.push({ field: k, column: v }); // `b` may be { const }: not a column
-    } else if (at === "self.column") {
-      if (isNonArrayObject(v) && typeof v.column === "string") out.push({ field: `${k}.column`, column: v.column });
-    } else if (k === "where" && isNonArrayObject(v)) { // a formula tree (RULED #93)
-      walkFormula(v, (node, path) => {
-        for (const f of ["col", "column"]) if (node !== null && typeof node[f] === "string") out.push({ field: `${path}.${f}`, column: node[f] });
-      });
-    } else if (at === "each.column" && Array.isArray(v)) {
-      v.forEach((e, i) => {
-        if (isNonArrayObject(e) && typeof e.column === "string") out.push({ field: `${k}[${i}].column`, column: e.column });
-      });
-    }
-    // `columns` ("each", diff onlyColumnsChanged) names no header the engine reads: it is not checked
-  }
-  return out;
-}
-
 /**
  * "This spec will not run on these tables", at $0: every problem a raw drafted spec has with the typed tables, all in one call. Per
  * check: `no-table` (a check reads a table `tables` does not carry), `not-a-column` (a column-bearing field names a header the table does not
  * have; exact string compare), `refused` (what `createRubric` would throw for that check, with its `path` and message). Per table:
- * `unreadable-table` (`tableSha` would be null: malformed, a duplicate or empty header list, over the size caps) and `sha-mismatch` (a table
+ * `unreadable-table` (`tableSha` would be null: malformed, a duplicate or empty header list, over the size caps; with typed cells and `headerRow`, also a `diff` table with a repeated header, and a name the table has twice is `not-a-column`) and `sha-mismatch` (a table
  * named in `spec.inputs` whose given rows do not hash to the signed sha256). Typed objects only; callers write their own sentences.
  * @param {object} spec the raw (not yet `createRubric`-ed) spec a drafter produced
  * @param {Object<string, {header: string[], rows: {rowNumber: number, cells: string[]}[]}>} tables
@@ -169,6 +145,11 @@ function buildProblems(spec, tables) {
     const c = e.c;
     const diff = c.rule === "diff";
     const first = diff ? c.before : c.table;
+    // a diff matches columns by name, so a table with a repeated name (allowed with headerRow) cannot be read by one
+    if (diff) for (const name of [c.before, c.after]) {
+      const st = stateOf(name);
+      if (st !== "absent" && st !== "unreadable" && new Set(st.header).size !== st.header.length) perCheck.push({ ci: e.ci, n: e.n, rank: 1, p: { kind: "unreadable-table", ...loc, table: name } });
+    }
     touch(first);
     if (diff) touch(c.after);
     const st1 = stateOf(first);
@@ -180,7 +161,8 @@ function buildProblems(spec, tables) {
       for (const name of homes) {
         const st = stateOf(name);
         if (st === "absent" || st === "unreadable") continue;
-        if (!st.header.includes(ref.column)) {
+        const i = st.header.indexOf(ref.column);
+        if (i < 0 || st.header.indexOf(ref.column, i + 1) >= 0) { // a repeated name (allowed with headerRow) names no one column
           perCheck.push({ ci: e.ci, n: e.n, rank: 2, p: { kind: "not-a-column", ...loc, table: name, column: clip(ref.column, CLIP), field: ref.field } });
           break; // one problem per field
         }

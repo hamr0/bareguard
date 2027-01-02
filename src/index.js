@@ -57,6 +57,7 @@ export {
   tableSha,
   formulaRows,
   cellsAnswer,
+  tableText,
   checkStep,
   runTableChecks,
   renderGaps,
