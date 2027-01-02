@@ -231,7 +231,7 @@ test("a signed date format settles the day, for literals, phrases and text cells
 });
 
 test("a diff: newColumnRule's where is covered on the after table, nothing else of a diff is", async () => {
-  const before = office(["Id", "K", "A"], [[S("x"), N(1250), N(1)]]);
+  const before = office(["Id", "K", "A"], [[S("x"), S("was"), N(1)]]);
   const table = (...rows) => office(["Id", "K", "A", "R"], rows);
   const after = table([S("x"), N(1250), N(1), N(2)], [S("y"), S("n"), N(1), N(2)]);
   const run = async (check, a = after) => {
